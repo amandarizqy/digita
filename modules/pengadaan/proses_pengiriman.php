@@ -1,27 +1,37 @@
 <?php
 session_start();
 require_once '../../config/database.php';
+require_once '../../functions/pengadaan_notif_helper.php';
 
 $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-$kode_hak = $_SESSION['KodeHak'] ?? '';$allowed_roles = ['AM.UI', 'AM.AP', 'SA.KP']; 
-if (!isset($_SESSION['NamaAkun']) || !in_array($kode_hak,$allowed_roles)) {
-    die("Akses Ditolak: Anda tidak memiliki otoritas untuk memproses pengiriman.");
+$kode_hak = $_SESSION['KodeHak'] ?? '';
+$allowed_roles = ['AM.UI', 'AM.AP', 'SA.KP']; 
+if (!isset($_SESSION['NamaAkun']) || !in_array($kode_hak, $allowed_roles)) {
+    $_SESSION['swal_alert'] = [
+        'icon'  => 'error',
+        'title' => 'Akses ditolak',
+        'text'  => 'Anda tidak memiliki otoritas untuk memproses pengiriman.'
+    ];
+    header("Location: ../../index.php?page=pengadaan");
+    exit;
 }
 
-$action = $_GET['action'] ?? '';$nama_akun = !empty($_SESSION['NamaAkun']) ?$_SESSION['NamaAkun'] : NULL;
-$unit_upi  = !empty($_SESSION['UnitUpi']) ?$_SESSION['UnitUpi'] : '56';
+$action = $_GET['action'] ?? '';
+$nama_akun = !empty($_SESSION['NamaAkun']) ? $_SESSION['NamaAkun'] : NULL;
+$unit_upi  = !empty($_SESSION['UnitUpi']) ? $_SESSION['UnitUpi'] : '56';
 
 try {
-    // AKSI 1: BUAT DRAFT PENGIRIMAN (DINAMIS SEPENUHNYA)
-    if ($action === 'create_draft' && $_SERVER['REQUEST_METHOD'] === 'POST') {$tgl_form = date('Y-m-d');
+    // AKSI 1: BUAT DRAFT PENGIRIMAN
+    if ($action === 'create_draft' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $tgl_form   = date('Y-m-d');
         $tgl_format = date('Ymd', strtotime($tgl_form));
         
         $raw_ap_tujuan = trim($_POST['kode_ap'] ?? '');
         $raw_up_tujuan = trim($_POST['kode_up'] ?? '');
 
-        $ap_tujuan = !empty($raw_ap_tujuan) ?$raw_ap_tujuan : null;
-        $up_tujuan = !empty($raw_up_tujuan) ?$raw_up_tujuan : null;
+        $ap_tujuan = !empty($raw_ap_tujuan) ? $raw_ap_tujuan : null;
+        $up_tujuan = !empty($raw_up_tujuan) ? $raw_up_tujuan : null;
 
         if (empty($ap_tujuan) && empty($up_tujuan)) {
             throw new Exception("Pilih salah satu tujuan unit pengiriman (AP atau UP).");
@@ -32,21 +42,12 @@ try {
             throw new Exception("Sesi Unit UPI tidak ditemukan. Silakan login ulang.");
         }
 
-        $pembuat_up  =$_SESSION['UnitUp'] ?? null; 
-        $pembuat_ap  =$_SESSION['UnitAp'] ?? null; 
+        $pembuat_up = $_SESSION['UnitUp'] ?? null; 
+        $pembuat_ap = $_SESSION['UnitAp'] ?? null; 
 
-        $prefiks_no = !empty($pembuat_up) ? $pembuat_up : (!empty($pembuat_ap) ? $pembuat_ap :$pembuat_upi);
-        
-        // Hitung nomor urut berdasarkan jumlah hari ini yang murni milik UPI tersebut menggunakan kolom UnitUpi[cite: 43]
-        $stmt_count =$conn->prepare("SELECT COUNT(*) FROM formulir_pengiriman WHERE TglFormulir = ? AND UnitUpi = ?");
-        $stmt_count->execute([$tgl_form,$pembuat_upi]);
-        $jumlah_hari_ini = (int)$stmt_count->fetchColumn();
-        $urutan_baru =$jumlah_hari_ini + 1;
-        $urutan_str = str_pad($urutan_baru, 3, '0', STR_PAD_LEFT);
-        
-        $no_formulir =$prefiks_no . $urutan_str .$tgl_format . '-F.B';
+        $prefiks_no = !empty($pembuat_up) ? str_pad($pembuat_up, 5, '0', STR_PAD_RIGHT) : (!empty($pembuat_ap) ? str_pad($pembuat_ap, 5, '0', STR_PAD_RIGHT) : str_pad($pembuat_upi, 5, '0', STR_PAD_RIGHT));
+        $no_formulir_awal = $prefiks_no . '001' . $tgl_format . '-F.B';
 
-        // INSERT DATA KE TABEL MENGGUNAKAN NAMA KOLOM YANG SESUAI DATABASE (`NoFormKirim`, `UnitUp`, `UnitAp`, `UnitUpi`, `KodeUpTujuan`, `KodeApTujuan`, `KodeUpiTujuan`)[cite: 43]
         $query_form = "INSERT INTO formulir_pengiriman (
                             NoFormKirim, TglFormulir, NamaAkun, 
                             UnitUp, UnitAp, UnitUpi, 
@@ -59,8 +60,9 @@ try {
                             'TIDAK'
                        )";
         
-        $stmt_form =$conn->prepare($query_form);$stmt_form->execute([
-            ':no_form' => $no_formulir,
+        $stmt_form = $conn->prepare($query_form);
+        $stmt_form->execute([
+            ':no_form' => $no_formulir_awal,
             ':tgl'     => $tgl_form,
             ':akun'    => $nama_akun,
             ':p_up'    => $pembuat_up,
@@ -70,8 +72,19 @@ try {
             ':t_ap'    => $ap_tujuan,
             ':t_upi'   => $pembuat_upi
         ]);
+
+        // Ambil nomor aktual yang dihasilkan trigger BEFORE INSERT
+        $stmt_actual = $conn->prepare("SELECT NoFormKirim FROM formulir_pengiriman WHERE NamaAkun = :akun AND UnitUpi = :upi ORDER BY WaktuData DESC, NoFormKirim DESC LIMIT 1");
+        $stmt_actual->execute([':akun' => $nama_akun, ':upi' => $pembuat_upi]);
+        $no_formulir = $stmt_actual->fetchColumn() ?: $no_formulir_awal;
+
+        $_SESSION['swal_alert'] = [
+            'icon'  => 'success',
+            'title' => 'Draft Pengiriman Dibuat',
+            'text'  => "Formulir pengiriman $no_formulir siap diisi muatan perangkat."
+        ];
         
-        header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=daftar");
+        header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=detail&no_form=" . urlencode($no_formulir));
         exit;
     }
 
@@ -83,10 +96,8 @@ try {
         $user_ap = $_SESSION['UnitAp'] ?? '';
         $is_ap_role = ($kode_hak === 'AM.AP');
 
-        // Validasi stok disesuaikan berdasarkan level role yang login (AM.AP vs AM.UI)
         if ($is_ap_role) {
             $stmt_check = $conn->prepare("SELECT NoRef FROM master_barang WHERE NoRef = :noref AND UnitAp = :ap AND (UnitUp IS NULL OR UnitUp = '')");
-            $stmt_check->bindParam(':ap', $user_ap);
         } else {
             $stmt_check = $conn->prepare("SELECT NoRef FROM master_barang WHERE NoRef = :noref AND (UnitAp IS NULL OR UnitAp = '') AND (UnitUp IS NULL OR UnitUp = '')");
         }
@@ -99,6 +110,7 @@ try {
         $stmt_detil = $conn->prepare($query_detil);
 
         $error_msgs = [];
+        $added_count = 0;
 
         if ($metode === 'excel' && isset($_FILES['file_excel']['tmp_name'])) {
             $file = $_FILES['file_excel']['tmp_name'];
@@ -138,6 +150,7 @@ try {
                         ':qc'      => $qc,
                         ':cacat'   => $cacat
                     ]);
+                    $added_count++;
                 }
                 fclose($handle);
             }
@@ -168,13 +181,24 @@ try {
                     ':qc'      => $qc,
                     ':cacat'   => $cacat
                 ]);
+                $added_count++;
             }
         }
         
         $conn->commit();
         
         if (!empty($error_msgs)) {
-            $_SESSION['flash_error'] = "Beberapa item gagal diinput: " . implode(", ", $error_msgs);
+            $_SESSION['swal_alert'] = [
+                'icon'  => 'warning',
+                'title' => 'Sebagian Muatan Dilewati',
+                'text'  => "$added_count perangkat berhasil ditambahkan. Gagal: " . implode(", ", $error_msgs)
+            ];
+        } else {
+            $_SESSION['swal_alert'] = [
+                'icon'  => 'success',
+                'title' => 'Muatan Ditambahkan',
+                'text'  => "$added_count perangkat berhasil masuk ke daftar pengiriman."
+            ];
         }
         
         header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=detail&no_form=" . urlencode($no_formulir));
@@ -186,8 +210,13 @@ try {
         $no_ref      = trim($_POST['no_ref'] ?? '');
 
         if (!empty($no_formulir) && !empty($no_ref)) {
-            $stmt =$conn->prepare("DELETE FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form AND NoRef = :no_ref");
-            $stmt->execute([':no_form' => $no_formulir, ':no_ref' =>$no_ref]);
+            $stmt = $conn->prepare("DELETE FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form AND NoRef = :no_ref");
+            $stmt->execute([':no_form' => $no_formulir, ':no_ref' => $no_ref]);
+            $_SESSION['swal_alert'] = [
+                'icon'  => 'success',
+                'title' => 'Item Dihapus',
+                'text'  => "Perangkat $no_ref dikeluarkan dari truk pengiriman."
+            ];
         }
         header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=detail&no_form=" . urlencode($no_formulir));
         exit;
@@ -197,8 +226,13 @@ try {
         $no_formulir = trim($_POST['no_formulir'] ?? '');
 
         if (!empty($no_formulir)) {
-            $stmt =$conn->prepare("DELETE FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form");
-            $stmt->execute([':no_form' =>$no_formulir]);
+            $stmt = $conn->prepare("DELETE FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form");
+            $stmt->execute([':no_form' => $no_formulir]);
+            $_SESSION['swal_alert'] = [
+                'icon'  => 'success',
+                'title' => 'Muatan Direset',
+                'text'  => 'Seluruh daftar muatan pengiriman berhasil dikosongkan.'
+            ];
         }
         header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=detail&no_form=" . urlencode($no_formulir));
         exit;
@@ -210,39 +244,68 @@ try {
         if (!empty($no_formulir)) {
             $conn->beginTransaction();
             
-            // 1. Hapus dulu detil item pengiriman berdasarkan NoFormKirim
             $stmt_detil = $conn->prepare("DELETE FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form");
             $stmt_detil->execute([':no_form' => $no_formulir]);
 
-            // 2. Hapus header formulir pengiriman yang statusnya masih Draft ('TIDAK')
             $stmt_main = $conn->prepare("DELETE FROM formulir_pengiriman WHERE NoFormKirim = :no_form AND StatusData = 'TIDAK'");
             $stmt_main->execute([':no_form' => $no_formulir]);
 
             $conn->commit();
+            $_SESSION['swal_alert'] = [
+                'icon'  => 'success',
+                'title' => 'Draft Dihapus',
+                'text'  => "Draft pengiriman $no_formulir berhasil dihapus."
+            ];
         }
         header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=daftar");
         exit;
     }
 
-    else if ($action === 'execute_form' &&$_SERVER['REQUEST_METHOD'] === 'POST') {
-        $no_formulir =$_POST['no_formulir'] ?? '';
+    else if ($action === 'execute_form' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $no_formulir = trim($_POST['no_formulir'] ?? '');
+        if ($no_formulir === '') {
+            throw new Exception("Nomor formulir pengiriman tidak ditemukan.");
+        }
+
+        // Pastikan minimal ada 1 item sebelum finalisasi
+        $stmt_cek_item = $conn->prepare("SELECT COUNT(*) FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form");
+        $stmt_cek_item->execute([':no_form' => $no_formulir]);
+        if ((int)$stmt_cek_item->fetchColumn() === 0) {
+            throw new Exception("Daftar muatan pengiriman masih kosong. Tambahkan minimal 1 perangkat sebelum finalisasi.");
+        }
         
-        $stmt_update =$conn->prepare("UPDATE formulir_pengiriman SET StatusData = 'AKTIF' WHERE NoFormKirim = :no_form");
-        $stmt_update->execute([':no_form' =>$no_formulir]);
+        $stmt_update = $conn->prepare("UPDATE formulir_pengiriman SET StatusData = 'AKTIF' WHERE NoFormKirim = :no_form");
+        $stmt_update->execute([':no_form' => $no_formulir]);
+
+        // Kirim 2 email notifikasi (teks pemberitahuan + PDF formulir pengiriman) ke unit tujuan
+        $notif = kirimNotifPengirimanBarang($conn, $no_formulir);
+        $info_notif = $notif['status']
+            ? " {$notif['message']}"
+            : " (Catatan notifikasi email: {$notif['message']})";
+
+        $_SESSION['swal_alert'] = [
+            'icon'  => $notif['status'] ? 'success' : 'warning',
+            'title' => 'Pengiriman Dieksekusi',
+            'text'  => "Formulir $no_formulir telah berstatus Final dan sedang dalam perjalanan ke unit tujuan." . $info_notif
+        ];
         
-        header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=daftar&status=sukses");
+        header("Location: ../../index.php?page=pengadaan&menu=pengiriman&view=daftar");
         exit;
     }
 
 } catch (\Throwable $e) {
-    if (isset($conn) && $conn->inTransaction()) {$conn->rollBack();
+    if (isset($conn) && $conn->inTransaction()) {
+        $conn->rollBack();
     }
-    die("<div style='font-family: sans-serif; padding: 20px; margin: 20px; border: 2px solid #dc3545; background: #f8d7da; color: #842029; border-radius: 8px;'>
-            <h3 style='margin-top: 0;'>Gagal Memproses Data (Error Database)</h3>
-            <p><strong>Pesan Error MySQL:</strong><br><br> " . nl2br(htmlspecialchars($e->getMessage())) . "</p>
-            <p><strong>File:</strong> " . $e->getFile() . " (Baris " . $e->getLine() . ")</p>
-            <br>
-            <button onclick='window.history.back()' style='padding: 10px 20px; background: #0d6efd; color: white; border: none; border-radius: 5px; cursor: pointer;'>Kembali</button>
-        </div>");
+    $_SESSION['swal_alert'] = [
+        'icon'  => 'error',
+        'title' => 'Gagal Memproses Pengiriman',
+        'text'  => $e->getMessage()
+    ];
+    $redirect_url = !empty($_POST['no_formulir']) 
+        ? "../../index.php?page=pengadaan&menu=pengiriman&view=detail&no_form=" . urlencode($_POST['no_formulir'])
+        : "../../index.php?page=pengadaan&menu=pengiriman&view=daftar";
+    header("Location: " . $redirect_url);
+    exit;
 }
 ?>
