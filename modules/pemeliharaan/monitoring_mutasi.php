@@ -31,7 +31,7 @@ try {
          LEFT JOIN master_modem mm ON mm.ImeiModem = bd.ImeiModem",
         "AND b.JenisPekerjaan = 'PEMELIHARAAN'",
         [],
-        ['alias' => 'b', 'urut' => 'b.WaktuData DESC, b.NoFba DESC', 'cari' => ph_kolom_cari($conn, false)]
+        ['alias' => 'b', 'urut' => 'b.WaktuData DESC, b.NoFba DESC', 'tgl' => 'b.TglFba', 'cari' => ph_kolom_cari($conn, false)]
     );
 } catch (PDOException $e) {
     error_log('pemeliharaan monitoring_mutasi: ' . $e->getMessage());
@@ -44,7 +44,7 @@ try {
 <?php endif; ?>
 
 <div class="card border-0 shadow-sm rounded-4 bg-white">
-    <?= ph_card_header('Daftar Monitoring Mutasi Pemeliharaan', $sub_ini, $q) ?>
+    <?= ph_card_header('Daftar Monitoring Mutasi Pemeliharaan', $sub_ini, $q, true) ?>
     <div class="card-body p-0">
         <div class="table-responsive">
             <table class="table table-hover align-middle mb-0 ph-table">
@@ -62,7 +62,7 @@ try {
                 </thead>
                 <tbody class="fw-medium text-dark">
                     <?php if (empty($data_mon_mutasi)): ?>
-                        <tr><td colspan="8" class="text-center text-muted py-5"><?= $q !== '' ? 'Tidak ada data yang cocok dengan pencarian.' : 'Belum ada data mutasi.' ?></td></tr>
+                        <tr><td colspan="8" class="text-center text-muted py-5"><?= ($q !== '' || !empty($_GET['bulan']) || !empty($_GET['tgl'])) ? 'Tidak ada data pada pencarian / tanggal yang dipilih.' : 'Belum ada data mutasi.' ?></td></tr>
                     <?php else: ?>
                         <?php foreach ($data_mon_mutasi as $idx => $row): ?>
                             <?php $mut = !empty($row['Termutasi']); ?>

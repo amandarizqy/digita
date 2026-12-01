@@ -412,6 +412,32 @@ function ph_cari_sql(array $kolom): array
     return [' AND (' . implode(' LIKE ? OR ', $kolom) . ' LIKE ?)', array_fill(0, count($kolom), $like)];
 }
 
+/** Filter bulan (YYYY-MM) dan tanggal (1-31) dari URL untuk halaman monitoring. */
+function ph_nilai_filter_tgl(): array
+{
+    $bulan = (string) ($_GET['bulan'] ?? '');
+    if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $bulan)) $bulan = '';
+    $tgl = (int) ($_GET['tgl'] ?? 0);
+    if ($tgl < 1 || $tgl > 31) $tgl = 0;
+    return [$bulan, $tgl];
+}
+
+function ph_filter_tgl_sql(string $kolom): array
+{
+    [$bulan, $tgl] = ph_nilai_filter_tgl();
+    $sql = ''; $par = [];
+    if ($bulan !== '') {
+        $awal = $bulan . '-01';
+        $sql .= " AND $kolom >= ? AND $kolom < DATE_ADD(?, INTERVAL 1 MONTH)";
+        $par[] = $awal; $par[] = $awal;
+    }
+    if ($tgl > 0) {
+        $sql .= " AND DAY($kolom) = ?";
+        $par[] = $tgl;
+    }
+    return [$sql, $par];
+}
+
 function ph_daftar(PDO $conn, string $select, string $from, string $where, array $params, array $opt): array
 {
     [$sc, $sp] = ph_scope($opt['alias']);
@@ -421,6 +447,11 @@ function ph_daftar(PDO $conn, string $select, string $from, string $where, array
     [$cari_sql, $cari_par] = ph_cari_sql($opt['cari'] ?? []);
     $where .= $cari_sql;
     $params = array_merge($params, $cari_par);
+    if (!empty($opt['tgl'])) {
+        [$tgl_sql, $tgl_par] = ph_filter_tgl_sql($opt['tgl']);
+        $where .= $tgl_sql;
+        $params = array_merge($params, $tgl_par);
+    }
     $q = trim((string) ($_GET['q'] ?? ''));
 
     $st = $conn->prepare("SELECT COUNT(*) FROM $from WHERE 1=1 $where");
@@ -436,8 +467,29 @@ function ph_daftar(PDO $conn, string $select, string $from, string $where, array
     return [$st->fetchAll(PDO::FETCH_ASSOC), $total, $hal, $total_hal, $q];
 }
 
-function ph_kotak_cari(string $sub, string $q, string $placeholder = 'Cari no form, idpel, no ref...'): string
+function ph_kotak_cari(string $sub, string $q, string $placeholder = 'Cari no form, idpel, no ref...', bool $filter_tgl = false): string
 {
+    if ($filter_tgl) {
+        [$bulan, $tgl] = ph_nilai_filter_tgl();
+        $menu = ph_e(ph_menu_dari_sub($sub));
+        $opt_tgl = '<option value="">Semua tanggal</option>';
+        for ($i = 1; $i <= 31; $i++) {
+            $opt_tgl .= '<option value="' . $i . '"' . ($tgl === $i ? ' selected' : '') . '>Tgl ' . $i . '</option>';
+        }
+        $aktif = ($q !== '' || $bulan !== '' || $tgl > 0);
+        $reset = $aktif
+            ? '<a class="btn btn-sm btn-outline-secondary" href="index.php?page=pemeliharaan&menu=' . $menu . '&sub=' . ph_e(urlencode($sub)) . '" title="Hapus pencarian dan filter"><i class="bi bi-x-lg me-1"></i>Reset</a>'
+            : '';
+        return '<form method="GET" action="index.php" class="d-flex flex-wrap align-items-center gap-2">'
+            . '<input type="hidden" name="page" value="pemeliharaan"><input type="hidden" name="menu" value="' . $menu . '"><input type="hidden" name="sub" value="' . ph_e($sub) . '">'
+            . '<div class="input-group input-group-sm" style="width:auto;"><span class="input-group-text bg-light"><i class="bi bi-calendar3"></i></span>'
+            . '<input type="month" name="bulan" value="' . ph_e($bulan) . '" class="form-control" style="width:150px;" title="Pilih bulan" onchange="this.form.submit()"></div>'
+            . '<select name="tgl" class="form-select form-select-sm" style="width:130px;" title="Pilih tanggal" onchange="this.form.submit()">' . $opt_tgl . '</select>'
+            . '<div class="input-group input-group-sm" style="width:240px;max-width:100%;"><span class="input-group-text bg-light border-end-0"><i class="bi bi-search text-muted"></i></span>'
+            . '<input type="text" name="q" value="' . ph_e($q) . '" class="form-control bg-light border-start-0" placeholder="' . ph_e($placeholder) . '"></div>'
+            . $reset
+            . '</form>';
+    }
     $menu  = ph_e(ph_menu_dari_sub($sub));
     $reset = ($q !== '')
         ? '<a class="btn btn-outline-secondary" href="index.php?page=pemeliharaan&menu=' . $menu . '&sub=' . ph_e(urlencode($sub)) . '" title="Hapus pencarian"><i class="bi bi-x-lg"></i></a>'
@@ -455,7 +507,8 @@ function ph_pager(string $sub, int $total, int $hal, int $total_hal, string $q):
     $mulai = $total > 0 ? ($hal - 1) * PH_PER_HALAMAN + 1 : 0;
     $akhir = min($hal * PH_PER_HALAMAN, $total);
     $url = function (int $p) use ($sub, $q) {
-        return 'index.php?page=pemeliharaan&menu=' . ph_menu_dari_sub($sub) . '&sub=' . urlencode($sub) . '&p=' . $p . ($q !== '' ? '&q=' . urlencode($q) : '');
+        [$fb, $ft] = ph_nilai_filter_tgl();
+        return 'index.php?page=pemeliharaan&menu=' . ph_menu_dari_sub($sub) . '&sub=' . urlencode($sub) . '&p=' . $p . ($q !== '' ? '&q=' . urlencode($q) : '') . ($fb !== '' ? '&bulan=' . urlencode($fb) : '') . ($ft > 0 ? '&tgl=' . $ft : '');
     };
     $h = '<div class="card-footer bg-white py-3 px-4 border-top d-flex flex-column flex-md-row justify-content-between align-items-center gap-2">'
         . '<div class="small text-muted">Menampilkan <b>' . $mulai . '</b> - <b>' . $akhir . '</b> dari <b>' . $total . '</b> data</div>';

@@ -99,9 +99,9 @@ function ph_header(array $o, array $struktur, string $menu, string $sub): string
 }
 
 /** Header kartu tabel: judul di kiri, kotak cari di kanan (sama seperti kartu Master). */
-function ph_card_header(string $judul, string $sub, string $q): string
+function ph_card_header(string $judul, string $sub, string $q, bool $filter_tgl = false): string
 {
     return '<div class="card-header bg-white py-3 px-4 border-bottom d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2">'
         . '<div class="d-flex align-items-center gap-2"><span class="fw-bold text-primary fs-6">' . ph_e($judul) . '</span></div>'
-        . ph_kotak_cari($sub, $q) . '</div>';
+        . ph_kotak_cari($sub, $q, 'Cari no form, idpel, no ref...', $filter_tgl) . '</div>';
 }

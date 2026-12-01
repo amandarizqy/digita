@@ -36,7 +36,7 @@ try {
          LEFT JOIN master_modem mm ON mm.ImeiModem = COALESCE(bd.ImeiModem, mb.ImeiModem)",
         "AND p.JenisPk = 'PEMELIHARAAN'",
         [],
-        ['alias' => 'p', 'urut' => 'p.WaktuData DESC, p.NoFpk DESC',
+        ['alias' => 'p', 'urut' => 'p.WaktuData DESC, p.NoFpk DESC', 'tgl' => 'p.TglFpk',
          'cari' => ph_kolom_cari($conn, true, true, ['pd.NoRef', 'COALESCE(bd.SimId, mb.SimId)', 'COALESCE(bd.ImeiModem, mb.ImeiModem)'])]
     );
 } catch (PDOException $e) {}
@@ -48,7 +48,7 @@ $url_cetak_laporan = BASE_URL . '/modules/pemeliharaan/cetak_laporan.php?type=or
 ?>
 
 <div class="card border-0 shadow-sm rounded-4 bg-white">
-    <?= ph_card_header('Daftar Monitoring Order Pemeliharaan', $sub_ini, $q) ?>
+    <?= ph_card_header('Daftar Monitoring Order Pemeliharaan', $sub_ini, $q, true) ?>
     <div class="card-body p-0">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0 ph-table">
@@ -67,7 +67,7 @@ $url_cetak_laporan = BASE_URL . '/modules/pemeliharaan/cetak_laporan.php?type=or
             </thead>
             <tbody class="fw-medium text-dark">
                 <?php if (empty($data_mon_order)): ?>
-                    <tr><td colspan="9" class="text-center text-muted py-5">Belum ada data monitoring pemeliharaan.</td></tr>
+                    <tr><td colspan="9" class="text-center text-muted py-5"><?= ($q !== '' || !empty($_GET['bulan']) || !empty($_GET['tgl'])) ? 'Tidak ada data pada pencarian / tanggal yang dipilih.' : 'Belum ada data monitoring pemeliharaan.' ?></td></tr>
                 <?php else: ?>
                     <?php foreach ($data_mon_order as $idx => $row): ?>
                         <tr class="border-bottom">
