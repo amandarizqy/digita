@@ -8,13 +8,37 @@ use PHPMailer\PHPMailer\Exception as MailException;
 require_once __DIR__ . '/../vendor/autoload.php';
 
 /**
- * 1. NOTIFIKASI ORDER PASANG BARU -> DIKIRIM KE SF.UP
+ * Helper internal untuk membuat instance PHPMailer dengan konfigurasi SMTP aktif
+ */
+function createSmtpMailer(array $mail_cfg): PHPMailer
+{
+    $mail = new PHPMailer(true);
+    $mail->isSMTP();
+    $mail->Host          = $mail_cfg['smtp_host'];
+    $mail->SMTPAuth      = true;
+    $mail->Username      = $mail_cfg['smtp_user'];
+    $mail->Password      = $mail_cfg['smtp_pass'];
+    $mail->SMTPSecure    = $mail_cfg['smtp_secure'];
+    $mail->Port          = $mail_cfg['smtp_port'];
+    $mail->CharSet       = 'UTF-8';
+    $mail->SMTPKeepAlive = true;
+    $mail->setFrom($mail_cfg['from_email'], $mail_cfg['from_name']);
+
+    return $mail;
+}
+
+/**
+ * 1. NOTIFIKASI ORDER PASANG BARU -> MENGIRIM 2 EMAIL KE MASING-MASING SF.UP
+ *    - Email 1: Pemberitahuan teks bersih tanpa lampiran (aman dari filter korporat)
+ *    - Email 2: Email lengkap beserta lampiran PDF SPK & FPK
  */
 function kirimNotifOrderPasang(PDO $conn, string $no_order): array
 {
     $mail_cfg = require __DIR__ . '/../config/mail.php';
+    $mail = null;
 
     try {
+        // 1. Ambil Header Order & Nama Unit
         $st = $conn->prepare('SELECT o.NoFormOrder, o.TglOrder, o.KdPetugas, o.UnitUp, o.NamaAkun, u.NamaUnit
                               FROM frm_order o
                               LEFT JOIN master_up u ON u.UnitUp = o.UnitUp
@@ -26,6 +50,7 @@ function kirimNotifOrderPasang(PDO $conn, string $no_order): array
             return ['status' => false, 'message' => 'Data Order tidak ditemukan untuk notifikasi.'];
         }
 
+        // 2. Ambil Detail FPK yang tergabung dalam Order
         $st_det = $conn->prepare("SELECT p.NoFpk, p.TglFpk, p.JenisPk, p.IdPel, p.LongDil, p.LatDil,
                                          pd.NoRef, pd.SimId, pd.ImeiModem, pd.NomorBarang,
                                          d.Nama, b.TglFba
@@ -39,6 +64,7 @@ function kirimNotifOrderPasang(PDO $conn, string $no_order): array
         $st_det->execute([$no_order]);
         $rows = $st_det->fetchAll(PDO::FETCH_ASSOC);
 
+        // 3. Cari seluruh akun SF.UP aktif pada UnitUp yang sama
         $st_user = $conn->prepare("SELECT NamaPengguna, AlamatEmail 
                                    FROM master_pengguna 
                                    WHERE KodeHak = 'SF.UP' 
@@ -67,6 +93,7 @@ function kirimNotifOrderPasang(PDO $conn, string $no_order): array
             ];
         }
 
+        // 4. Generate PDF Lengkap untuk Email ke-2
         $html_pdf = buildHtmlOrderPdf($order, $rows);
 
         $options = new Options();
@@ -79,41 +106,82 @@ function kirimNotifOrderPasang(PDO $conn, string $no_order): array
         $dompdf->render();
         $pdf_binary = $dompdf->output();
 
+        // 5. Susun Konten Email 1 (Aman Tanpa Lampiran) dan Email 2 (Dengan Lampiran PDF)
         $tgl_order_fmt = $order['TglOrder'] ? date('d-m-Y', strtotime($order['TglOrder'])) : '-';
         $unit_label    = trim((string)($order['NamaUnit'] ?? '')) !== '' ? $order['NamaUnit'] . " ({$order['UnitUp']})" : $order['UnitUp'];
+        $jumlah_fpk    = count($rows);
 
         $list_fpk_html = '';
+        $list_fpk_text = '';
         foreach ($rows as $idx => $r) {
             $no = $idx + 1;
+            $no_fpk = $r['NoFpk'] ?? '-';
+            $id_pel = $r['IdPel'] ?? '-';
+            $nama_p = $r['Nama'] ?? '-';
+            $no_ref = $r['NoRef'] ?? '-';
+
             $list_fpk_html .= "<tr>
-                <td style='border:1px solid #ddd; padding:6px; text-align:center;'>{$no}</td>
-                <td style='border:1px solid #ddd; padding:6px; font-family:monospace;'>" . htmlspecialchars($r['NoFpk']) . "</td>
-                <td style='border:1px solid #ddd; padding:6px; font-family:monospace;'>" . htmlspecialchars($r['IdPel']) . "</td>
-                <td style='border:1px solid #ddd; padding:6px;'>" . htmlspecialchars($r['Nama'] ?? '-') . "</td>
-                <td style='border:1px solid #ddd; padding:6px; font-family:monospace;'>" . htmlspecialchars($r['NoRef'] ?? '-') . "</td>
+                <td style='border:1px solid #ccc; padding:6px; text-align:center;'>{$no}</td>
+                <td style='border:1px solid #ccc; padding:6px; font-family:monospace;'>" . htmlspecialchars($no_fpk) . "</td>
+                <td style='border:1px solid #ccc; padding:6px; font-family:monospace;'>" . htmlspecialchars($id_pel) . "</td>
+                <td style='border:1px solid #ccc; padding:6px;'>" . htmlspecialchars($nama_p) . "</td>
+                <td style='border:1px solid #ccc; padding:6px; font-family:monospace;'>" . htmlspecialchars($no_ref) . "</td>
             </tr>";
+
+            $list_fpk_text .= "{$no}. FPK: {$no_fpk} | IDPEL: {$id_pel} | Nama: {$nama_p} | NoRef: {$no_ref}\n";
         }
 
-        $body_email = "
+        // Body Email 1: Sangat sederhana, tanpa banner gambar/warna mencolok, tanpa tautan, tanpa lampiran
+        $body_email_aman = "
+        <div style='font-family:Arial,sans-serif; font-size:13px; color:#222; line-height:1.6;'>
+            <p>Yth. Tim Lapangan SF.UP {$unit_label},</p>
+            <p>Bersama ini kami informasikan bahwa telah diterbitkan Order Pemasangan Baru (SPK) pada Aplikasi Digita S41 dengan rincian sebagai berikut:</p>
+            <table style='border-collapse:collapse; margin:12px 0; font-size:13px;'>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Nomor Order</strong></td><td>: {$order['NoFormOrder']}</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Unit Pelaksana</strong></td><td>: {$unit_label}</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Tanggal Order</strong></td><td>: {$tgl_order_fmt}</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Dibuat Oleh</strong></td><td>: " . htmlspecialchars($order['NamaAkun']) . "</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Jumlah Target</strong></td><td>: {$jumlah_fpk} FPK Pemasangan</td></tr>
+            </table>
+            <p><strong>Daftar Target Pemasangan:</strong></p>
+            <table style='width:100%; border-collapse:collapse; font-size:12px;'>
+                <thead>
+                    <tr style='background:#f2f2f2;'>
+                        <th style='border:1px solid #ccc; padding:6px;'>No</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>No FPK</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>IDPEL</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>Nama Pelanggan</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>No Ref Alat</th>
+                    </tr>
+                </thead>
+                <tbody>{$list_fpk_html}</tbody>
+            </table>
+            <p style='margin-top:14px;'>Silakan membuka Aplikasi Digita S41 pada menu Pemasangan - Mutasi Pasang untuk melihat detail dan menginput Berita Acara pemasangan. Salinan dokumen PDF juga dikirimkan pada email terpisah.</p>
+            <p style='color:#555; font-size:12px; margin-top:16px;'>Hormat kami,<br>Sistem Manajemen Aset S41 - PT PLN (Persero)</p>
+        </div>";
+
+        $alt_body_aman = "Yth. Tim Lapangan SF.UP {$unit_label},\n\n"
+            . "Telah diterbitkan Order Pemasangan Baru (SPK) pada Aplikasi Digita S41:\n"
+            . "- Nomor Order    : {$order['NoFormOrder']}\n"
+            . "- Unit Pelaksana : {$unit_label}\n"
+            . "- Tanggal Order  : {$tgl_order_fmt}\n"
+            . "- Dibuat Oleh    : {$order['NamaAkun']}\n"
+            . "- Jumlah Target  : {$jumlah_fpk} FPK Pemasangan\n\n"
+            . "Daftar Target Pemasangan:\n{$list_fpk_text}\n"
+            . "Silakan membuka Aplikasi Digita S41 pada menu Pemasangan - Mutasi Pasang untuk menindaklanjuti.\n\n"
+            . "Hormat kami,\nSistem Manajemen Aset S41 - PT PLN (Persero)";
+
+        // Body Email 2: Lengkap dengan Lampiran PDF
+        $body_email_pdf = "
         <div style='font-family:Arial,sans-serif; color:#333; line-height:1.5; max-width:650px;'>
             <div style='background:#0d6efd; color:#fff; padding:15px 20px; border-radius:6px 6px 0 0;'>
-                <h3 style='margin:0;'>Notifikasi Order Pemasangan Baru (SPK)</h3>
+                <h3 style='margin:0;'>Lampiran Dokumen Order Pemasangan Baru (SPK)</h3>
                 <small>Sistem Manajemen Aset S41 - PT PLN (Persero)</small>
             </div>
             <div style='border:1px solid #ddd; border-top:none; padding:20px; border-radius:0 0 6px 6px;'>
                 <p>Halo Tim Lapangan (<strong>SF.UP</strong>),</p>
-                <p>Telah diterbitkan <strong>Surat Perintah Kerja (SPK / Order Pemasangan)</strong> baru yang siap untuk dieksekusi dan diinput Berita Acaranya pada menu <em>Mutasi Pasang</em>:</p>
-                
-                <table style='width:100%; border-collapse:collapse; margin:15px 0; background:#f8f9fa;'>
-                    <tr><td style='padding:6px 10px; width:150px;'><strong>Nomor Order</strong></td><td style='padding:6px 10px;'>: {$order['NoFormOrder']}</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Unit Pelaksana</strong></td><td style='padding:6px 10px;'>: {$unit_label}</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Tanggal Order</strong></td><td style='padding:6px 10px;'>: {$tgl_order_fmt}</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Dibuat Oleh</strong></td><td style='padding:6px 10px;'>: " . htmlspecialchars($order['NamaAkun']) . "</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Jumlah Target</strong></td><td style='padding:6px 10px;'>: " . count($rows) . " FPK Pemasangan</td></tr>
-                </table>
-
-                <p style='margin-bottom:8px;'><strong>Rincian Target Pemasangan:</strong></p>
-                <table style='width:100%; border-collapse:collapse; font-size:12px;'>
+                <p>Berikut terlampir dokumen lengkap <strong>Formulir Order &amp; seluruh FPK</strong> dalam format PDF untuk <strong>Nomor Order {$order['NoFormOrder']}</strong> ({$unit_label}, Tanggal {$tgl_order_fmt}, Total {$jumlah_fpk} FPK).</p>
+                <table style='width:100%; border-collapse:collapse; font-size:12px; margin-top:12px;'>
                     <thead>
                         <tr style='background:#e9ecef;'>
                             <th style='border:1px solid #ddd; padding:6px;'>No</th>
@@ -125,54 +193,68 @@ function kirimNotifOrderPasang(PDO $conn, string $no_order): array
                     </thead>
                     <tbody>{$list_fpk_html}</tbody>
                 </table>
-
-                <p style='margin-top:15px;'>Dokumen lengkap <strong>Formulir Order &amp; seluruh FPK</strong> terlampir dalam format PDF pada email ini.</p>
                 <hr style='border:none; border-top:1px solid #eee; margin:20px 0;'>
                 <small style='color:#777;'>Email ini dikirim otomatis oleh Aplikasi Digita S41. Mohon tidak membalas email ini.</small>
             </div>
         </div>";
 
-        $mail = new PHPMailer(true);
-        $mail->isSMTP();
-        $mail->Host       = $mail_cfg['smtp_host'];
-        $mail->SMTPAuth   = true;
-        $mail->Username   = $mail_cfg['smtp_user'];
-        $mail->Password   = $mail_cfg['smtp_pass'];
-        $mail->SMTPSecure = $mail_cfg['smtp_secure'];
-        $mail->Port       = $mail_cfg['smtp_port'];
-        $mail->CharSet    = 'UTF-8';
+        $mail = createSmtpMailer($mail_cfg);
 
-        $mail->setFrom($mail_cfg['from_email'], $mail_cfg['from_name']);
+        // --- KIRIM EMAIL 1: PEMBERITAHUAN AMAN TANPA LAMPIRAN ---
         foreach ($valid_recipients as $rec) {
             $mail->addAddress($rec['email'], $rec['nama']);
         }
+        $mail->isHTML(true);
+        $mail->Subject = "Pemberitahuan Order Pemasangan S41 - {$no_order} Unit {$order['UnitUp']}";
+        $mail->Body    = $body_email_aman;
+        $mail->AltBody = $alt_body_aman;
+        $mail->send();
 
+        // Bersihkan penerima & body sebelum mengirim Email 2
+        $mail->clearAddresses();
+        $mail->clearAttachments();
+        $mail->AltBody = '';
+
+        // --- KIRIM EMAIL 2: DOKUMEN LENGKAP DENGAN LAMPIRAN PDF ---
+        foreach ($valid_recipients as $rec) {
+            $mail->addAddress($rec['email'], $rec['nama']);
+        }
         $nama_file_pdf = 'Order_SPK_' . preg_replace('/[^A-Za-z0-9\-]/', '_', $no_order) . '.pdf';
         $mail->addStringAttachment($pdf_binary, $nama_file_pdf, 'base64', 'application/pdf');
-
         $mail->isHTML(true);
-        $mail->Subject = "[Digita S41] Order Pemasangan Baru: {$no_order} (Unit {$order['UnitUp']})";
-        $mail->Body    = $body_email;
+        $mail->Subject = "[Dokumen PDF] Order Pemasangan S41: {$no_order} (Unit {$order['UnitUp']})";
+        $mail->Body    = $body_email_pdf;
         $mail->send();
+
+        $mail->smtpClose();
 
         $daftar_email = implode(', ', array_column($valid_recipients, 'email'));
         return [
             'status'  => true,
-            'message' => "Notifikasi & PDF Order berhasil dikirim ke SF.UP ({$daftar_email})."
+            'message' => "2 email notifikasi (pemberitahuan & lampiran PDF) berhasil dikirim ke SF.UP ({$daftar_email})."
         ];
     } catch (MailException $e) {
+        if ($mail instanceof PHPMailer) {
+            $mail->smtpClose();
+        }
         return ['status' => false, 'message' => 'Gagal mengirim email SMTP: ' . $e->getMessage()];
     } catch (\Throwable $e) {
+        if ($mail instanceof PHPMailer) {
+            $mail->smtpClose();
+        }
         return ['status' => false, 'message' => 'Gagal memproses PDF/Notifikasi: ' . $e->getMessage()];
     }
 }
 
 /**
- * 2. NOTIFIKASI FINALISASI MUTASI PASANG -> DIKIRIM KE PEMBUAT ORDER & TL.UP
+ * 2. NOTIFIKASI FINALISASI MUTASI PASANG -> MENGIRIM 2 EMAIL KE PEMBUAT ORDER & TL.UP
+ *    - Email 1: Pemberitahuan teks bersih tanpa lampiran (aman dari filter korporat)
+ *    - Email 2: Laporan lengkap beserta lampiran PDF Rekap SPK & Berita Acara + Foto
  */
 function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
 {
     $mail_cfg = require __DIR__ . '/../config/mail.php';
+    $mail = null;
 
     try {
         // 1. Ambil Header Order
@@ -187,7 +269,7 @@ function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
             return ['status' => false, 'message' => 'Data Order tidak ditemukan untuk notifikasi finalisasi.'];
         }
 
-        // 2. Ambil Seluruh Data FPK + Berita Acara Lengkap (termasuk foto)
+        // 2. Ambil Seluruh Data FPK + Berita Acara Lengkap
         $st_det = $conn->prepare("SELECT p.NoFpk, p.TglFpk, p.JenisPk, p.IdPel, p.LongDil, p.LatDil,
                                          pd.NoRef, pd.SimId, pd.ImeiModem, pd.NomorBarang,
                                          d.Nama,
@@ -208,7 +290,6 @@ function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
         // 3. Kumpulkan Penerima: Pembuat Order (NamaAkun) + TL.UP pada UnitUp yang sama
         $valid_recipients = [];
 
-        // 3a. Pembuat Order
         if (!empty($order['NamaAkun'])) {
             $st_creator = $conn->prepare("SELECT NamaPengguna, AlamatEmail 
                                           FROM master_pengguna 
@@ -228,7 +309,6 @@ function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
             }
         }
 
-        // 3b. TL.UP pada UnitUp yang sama
         $st_tl = $conn->prepare("SELECT NamaPengguna, AlamatEmail 
                                  FROM master_pengguna 
                                  WHERE KodeHak = 'TL.UP' 
@@ -254,7 +334,7 @@ function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
             ];
         }
 
-        // 4. Generate PDF Lengkap Mutasi Pasang + Foto Barang & Foto Terpasang
+        // 4. Generate PDF Lengkap untuk Email ke-2
         $html_pdf = buildHtmlMutasiBaPdf($order, $rows);
 
         $options = new Options();
@@ -267,43 +347,83 @@ function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
         $dompdf->render();
         $pdf_binary = $dompdf->output();
 
-        // 5. Susun Isi Email Ringkasan Realisasi Pemasangan
+        // 5. Susun Konten Email 1 (Aman Tanpa Lampiran) dan Email 2 (Dengan Lampiran PDF)
         $tgl_order_fmt = $order['TglOrder'] ? date('d-m-Y', strtotime($order['TglOrder'])) : '-';
         $unit_label    = trim((string)($order['NamaUnit'] ?? '')) !== '' ? $order['NamaUnit'] . " ({$order['UnitUp']})" : $order['UnitUp'];
+        $jumlah_ba     = count($rows);
 
         $list_ba_html = '';
+        $list_ba_text = '';
         foreach ($rows as $idx => $r) {
-            $no = $idx + 1;
+            $no      = $idx + 1;
+            $no_fba  = $r['NoFba'] ?? '-';
+            $id_pel  = $r['IdPel'] ?? '-';
+            $nama_p  = $r['Nama'] ?? '-';
+            $no_ref  = $r['NoRef'] ?? '-';
             $tgl_psg = !empty($r['TglFba']) ? date('d-m-Y', strtotime($r['TglFba'])) : '-';
+
             $list_ba_html .= "<tr>
-                <td style='border:1px solid #ddd; padding:6px; text-align:center;'>{$no}</td>
-                <td style='border:1px solid #ddd; padding:6px; font-family:monospace;'>" . htmlspecialchars($r['NoFba'] ?? '-') . "</td>
-                <td style='border:1px solid #ddd; padding:6px; font-family:monospace;'>" . htmlspecialchars($r['IdPel']) . "</td>
-                <td style='border:1px solid #ddd; padding:6px;'>" . htmlspecialchars($r['Nama'] ?? '-') . "</td>
-                <td style='border:1px solid #ddd; padding:6px; font-family:monospace;'>" . htmlspecialchars($r['NoRef'] ?? '-') . "</td>
-                <td style='border:1px solid #ddd; padding:6px; text-align:center;'>{$tgl_psg}</td>
+                <td style='border:1px solid #ccc; padding:6px; text-align:center;'>{$no}</td>
+                <td style='border:1px solid #ccc; padding:6px; font-family:monospace;'>" . htmlspecialchars($no_fba) . "</td>
+                <td style='border:1px solid #ccc; padding:6px; font-family:monospace;'>" . htmlspecialchars($id_pel) . "</td>
+                <td style='border:1px solid #ccc; padding:6px;'>" . htmlspecialchars($nama_p) . "</td>
+                <td style='border:1px solid #ccc; padding:6px; font-family:monospace;'>" . htmlspecialchars($no_ref) . "</td>
+                <td style='border:1px solid #ccc; padding:6px; text-align:center;'>{$tgl_psg}</td>
             </tr>";
+
+            $list_ba_text .= "{$no}. BA: {$no_fba} | IDPEL: {$id_pel} | Nama: {$nama_p} | NoRef: {$no_ref} | Tgl Pasang: {$tgl_psg}\n";
         }
 
-        $body_email = "
+        // Body Email 1: Sangat sederhana, tanpa lampiran, tanpa tautan
+        $body_email_aman = "
+        <div style='font-family:Arial,sans-serif; font-size:13px; color:#222; line-height:1.6;'>
+            <p>Yth. Pembuat Order / Team Leader TL.UP {$unit_label},</p>
+            <p>Bersama ini kami informasikan bahwa pelaksanaan Mutasi Pemasangan S41 telah selesai difinalisasi oleh tim lapangan dengan rincian sebagai berikut:</p>
+            <table style='border-collapse:collapse; margin:12px 0; font-size:13px;'>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Nomor Order</strong></td><td>: {$order['NoFormOrder']}</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Unit Pelaksana</strong></td><td>: {$unit_label}</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Tanggal Order</strong></td><td>: {$tgl_order_fmt}</td></tr>
+                <tr><td style='padding:4px 12px 4px 0;'><strong>Total Terpasang</strong></td><td>: {$jumlah_ba} Unit Perangkat S41</td></tr>
+            </table>
+            <p><strong>Rincian Realisasi Berita Acara:</strong></p>
+            <table style='width:100%; border-collapse:collapse; font-size:12px;'>
+                <thead>
+                    <tr style='background:#f2f2f2;'>
+                        <th style='border:1px solid #ccc; padding:6px;'>No</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>No BA</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>IDPEL</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>Nama Pelanggan</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>No Ref Alat</th>
+                        <th style='border:1px solid #ccc; padding:6px;'>Tgl Pasang</th>
+                    </tr>
+                </thead>
+                <tbody>{$list_ba_html}</tbody>
+            </table>
+            <p style='margin-top:14px;'>Silakan membuka Aplikasi Digita S41 pada menu Pemasangan - Monitoring untuk memeriksa hasil mutasi dan perangkat terpasang. Salinan dokumen PDF Berita Acara beserta foto juga dikirimkan pada email terpisah.</p>
+            <p style='color:#555; font-size:12px; margin-top:16px;'>Hormat kami,<br>Sistem Manajemen Aset S41 - PT PLN (Persero)</p>
+        </div>";
+
+        $alt_body_aman = "Yth. Pembuat Order / Team Leader TL.UP {$unit_label},\n\n"
+            . "Pelaksanaan Mutasi Pemasangan S41 telah selesai difinalisasi:\n"
+            . "- Nomor Order     : {$order['NoFormOrder']}\n"
+            . "- Unit Pelaksana  : {$unit_label}\n"
+            . "- Tanggal Order   : {$tgl_order_fmt}\n"
+            . "- Total Terpasang : {$jumlah_ba} Unit Perangkat S41\n\n"
+            . "Rincian Realisasi Berita Acara:\n{$list_ba_text}\n"
+            . "Silakan membuka Aplikasi Digita S41 pada menu Pemasangan - Monitoring untuk memeriksa hasilnya.\n\n"
+            . "Hormat kami,\nSistem Manajemen Aset S41 - PT PLN (Persero)";
+
+        // Body Email 2: Lengkap dengan Lampiran PDF
+        $body_email_pdf = "
         <div style='font-family:Arial,sans-serif; color:#333; line-height:1.5; max-width:680px;'>
             <div style='background:#198754; color:#fff; padding:15px 20px; border-radius:6px 6px 0 0;'>
-                <h3 style='margin:0;'>Laporan Finalisasi Mutasi Pemasangan S41</h3>
+                <h3 style='margin:0;'>Lampiran PDF Finalisasi Mutasi Pemasangan S41</h3>
                 <small>Sistem Manajemen Aset S41 - PT PLN (Persero)</small>
             </div>
             <div style='border:1px solid #ddd; border-top:none; padding:20px; border-radius:0 0 6px 6px;'>
                 <p>Halo <strong>Pembuat Order / Team Leader (TL.UP)</strong>,</p>
-                <p>Pelaksanaan pemasangan lapangan untuk <strong>Order / SPK</strong> berikut telah <strong>selesai difinalisasi</strong> oleh tim lapangan (SF.UP):</p>
-                
-                <table style='width:100%; border-collapse:collapse; margin:15px 0; background:#f8f9fa;'>
-                    <tr><td style='padding:6px 10px; width:160px;'><strong>Nomor Order</strong></td><td style='padding:6px 10px;'>: {$order['NoFormOrder']}</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Unit Pelaksana</strong></td><td style='padding:6px 10px;'>: {$unit_label}</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Tanggal Order</strong></td><td style='padding:6px 10px;'>: {$tgl_order_fmt}</td></tr>
-                    <tr><td style='padding:6px 10px;'><strong>Total Terpasang</strong></td><td style='padding:6px 10px;'>: " . count($rows) . " Unit Perangkat S41 (Final)</td></tr>
-                </table>
-
-                <p style='margin-bottom:8px;'><strong>Rincian Berita Acara Pemasangan:</strong></p>
-                <table style='width:100%; border-collapse:collapse; font-size:12px;'>
+                <p>Berikut terlampir dokumen lengkap <strong>Rekapitulasi SPK &amp; Berita Acara Pemasangan beserta dokumentasi foto</strong> dalam format PDF untuk <strong>Nomor Order {$order['NoFormOrder']}</strong> ({$unit_label}, Total {$jumlah_ba} Unit).</p>
+                <table style='width:100%; border-collapse:collapse; font-size:12px; margin-top:12px;'>
                     <thead>
                         <tr style='background:#e9ecef;'>
                             <th style='border:1px solid #ddd; padding:6px;'>No</th>
@@ -316,45 +436,55 @@ function kirimNotifFinalisasiMutasi(PDO $conn, string $no_order): array
                     </thead>
                     <tbody>{$list_ba_html}</tbody>
                 </table>
-
-                <p style='margin-top:15px;'>Dokumen lengkap <strong>Rekapitulasi SPK &amp; Berita Acara Pemasangan (beserta dokumentasi foto)</strong> terlampir dalam format PDF pada email ini.</p>
                 <hr style='border:none; border-top:1px solid #eee; margin:20px 0;'>
                 <small style='color:#777;'>Email ini dikirim otomatis oleh Aplikasi Digita S41. Mohon tidak membalas email ini.</small>
             </div>
         </div>";
 
-        // 6. Kirim Email via PHPMailer
-        $mail = new PHPMailer(true);
-        $mail->isSMTP();
-        $mail->Host       = $mail_cfg['smtp_host'];
-        $mail->SMTPAuth   = true;
-        $mail->Username   = $mail_cfg['smtp_user'];
-        $mail->Password   = $mail_cfg['smtp_pass'];
-        $mail->SMTPSecure = $mail_cfg['smtp_secure'];
-        $mail->Port       = $mail_cfg['smtp_port'];
-        $mail->CharSet    = 'UTF-8';
+        $mail = createSmtpMailer($mail_cfg);
 
-        $mail->setFrom($mail_cfg['from_email'], $mail_cfg['from_name']);
+        // --- KIRIM EMAIL 1: PEMBERITAHUAN AMAN TANPA LAMPIRAN ---
         foreach ($valid_recipients as $rec) {
             $mail->addAddress($rec['email'], $rec['nama']);
         }
+        $mail->isHTML(true);
+        $mail->Subject = "Pemberitahuan Finalisasi Mutasi Pasang S41 - {$no_order} Unit {$order['UnitUp']}";
+        $mail->Body    = $body_email_aman;
+        $mail->AltBody = $alt_body_aman;
+        $mail->send();
 
+        // Bersihkan penerima & body sebelum mengirim Email 2
+        $mail->clearAddresses();
+        $mail->clearAttachments();
+        $mail->AltBody = '';
+
+        // --- KIRIM EMAIL 2: DOKUMEN LENGKAP DENGAN LAMPIRAN PDF ---
+        foreach ($valid_recipients as $rec) {
+            $mail->addAddress($rec['email'], $rec['nama']);
+        }
         $nama_file_pdf = 'BA_Mutasi_Pasang_' . preg_replace('/[^A-Za-z0-9\-]/', '_', $no_order) . '.pdf';
         $mail->addStringAttachment($pdf_binary, $nama_file_pdf, 'base64', 'application/pdf');
-
         $mail->isHTML(true);
-        $mail->Subject = "[Digita S41] Mutasi Pasang Selesai (Final): {$no_order} (Unit {$order['UnitUp']})";
-        $mail->Body    = $body_email;
+        $mail->Subject = "[Dokumen PDF] Mutasi Pasang Selesai: {$no_order} (Unit {$order['UnitUp']})";
+        $mail->Body    = $body_email_pdf;
         $mail->send();
+
+        $mail->smtpClose();
 
         $daftar_email = implode(', ', array_column($valid_recipients, 'email'));
         return [
             'status'  => true,
-            'message' => "Laporan PDF Berita Acara berhasil dikirim ke: {$daftar_email}."
+            'message' => "2 email laporan (pemberitahuan & lampiran PDF BA) berhasil dikirim ke: {$daftar_email}."
         ];
     } catch (MailException $e) {
+        if ($mail instanceof PHPMailer) {
+            $mail->smtpClose();
+        }
         return ['status' => false, 'message' => 'Gagal mengirim email SMTP: ' . $e->getMessage()];
     } catch (\Throwable $e) {
+        if ($mail instanceof PHPMailer) {
+            $mail->smtpClose();
+        }
         return ['status' => false, 'message' => 'Gagal memproses PDF/Notifikasi Finalisasi: ' . $e->getMessage()];
     }
 }
@@ -478,7 +608,7 @@ function buildHtmlOrderPdf(array $order, array $rows): string
                 <tr><td class="lbl-fpk">Nomor Form</td><td colspan="2">: <?= $v($d['NoFpk']) ?></td></tr>
                 <tr><td class="lbl-fpk">Id Pelanggan</td><td colspan="2">: <?= $v($d['IdPel']) ?></td></tr>
                 <tr><td class="lbl-fpk">Nama</td><td colspan="2">: <?= $v($d['Nama']) ?></td></tr>
-                <tr><td class="lbl-fpk">Tikor DIL</td><td colspan="2">: Long: <?= $v($d['LongDil']) ?> &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Lat: <?= v($d['LatDil']) ?></td></tr>
+                <tr><td class="lbl-fpk">Tikor DIL</td><td colspan="2">: Long: <?= $v($d['LongDil']) ?> &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Lat: <?= $v($d['LatDil']) ?></td></tr>
                 
                 <tr class="judul bg-light"><td class="lbl-fpk"></td><td style="width:39%;">BONGKAR</td><td style="width:39%;">PASANG</td></tr>
                 

@@ -6,12 +6,12 @@ if ($is_monitoring && !isset($_GET['sub'])) {
     $sub = 'aset';
 }
 
-$can_pembelian = in_array($kode_hak, ['AM.UI', 'SA.KP']);
+$can_pembelian  = in_array($kode_hak, ['AM.UI', 'SA.KP']);
 $can_pengiriman = in_array($kode_hak, ['AM.UI', 'AM.AP', 'SA.KP']);
 $can_penerimaan = in_array($kode_hak, ['TL.AP', 'TL.UP', 'SA.KP']);
 
 $can_barang = ($can_pembelian || $can_pengiriman || $can_penerimaan);
-$can_kartu = in_array($kode_hak, ['TL.AP', 'TL.UP', 'SA.KP']);
+$can_kartu  = in_array($kode_hak, ['TL.AP', 'TL.UP', 'SA.KP']);
 
 $ditolak_list = [];
 if (!$can_barang) $ditolak_list[] = 'barang';
@@ -19,6 +19,12 @@ if (!$can_pengiriman) $ditolak_list[] = 'pengiriman';
 if (!$can_pembelian) $ditolak_list[] = 'pembelian';
 if (!$can_penerimaan) $ditolak_list[] = 'penerimaan';
 if (!$can_kartu) $ditolak_list[] = 'kartu';
+
+// Tangkap notifikasi SweetAlert2 dari session jika ada
+$swal_alert = $_SESSION['swal_alert'] ?? null;
+if ($swal_alert) {
+    unset($_SESSION['swal_alert']);
+}
 ?>
 
 <!-- HEADER UTAMA MODUL SEJAJAR DENGAN TOMBOL FORM BARU DI KANAN ATAS -->
@@ -66,11 +72,11 @@ if ($kode_hak === 'AM.AP') {
 }
 
 $barang_class = $can_barang ? '' : 'sub-menu-link';
-$barang_attr = $can_barang ? '' : 'data-menu="barang"';
+$barang_attr  = $can_barang ? '' : 'data-menu="barang"';
 
-$kartu_link = $can_kartu ? 'index.php?page=pengadaan&menu=kartu' : 'javascript:void(0);';
+$kartu_link  = $can_kartu ? 'index.php?page=pengadaan&menu=kartu' : 'javascript:void(0);';
 $kartu_class = $can_kartu ? '' : 'sub-menu-link';
-$kartu_attr = $can_kartu ? '' : 'data-menu="kartu"';
+$kartu_attr  = $can_kartu ? '' : 'data-menu="kartu"';
 ?>
 
 <!-- LEVEL 2: NAVIGASI TAB MENU UTAMA -->
@@ -172,14 +178,31 @@ $kartu_attr = $can_kartu ? '' : 'data-menu="kartu"';
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script>
-(function () {
+document.addEventListener("DOMContentLoaded", function () {
+    // 1. Tampilkan notifikasi global dari session di atas tampilan sistem
+    var swalData = <?= json_encode($swal_alert); ?>;
+    if (swalData && window.Swal) {
+        Swal.fire({
+            icon: swalData.icon || 'info',
+            title: swalData.title || 'Informasi',
+            text: swalData.text || '',
+            confirmButtonText: 'OK',
+            confirmButtonColor: '#0d6efd'
+        });
+    }
+
+    // 2. Pengamanan klik sub-menu terkunci
     var ditolak = <?= json_encode($ditolak_list); ?>;
     function tolak() {
         var pesan = "Anda tidak memiliki wewenang untuk membuka menu ini.";
         if (window.Swal) {
-            Swal.fire({ icon: "error", title: "Akses ditolak", text: pesan, confirmButtonText: "OK", confirmButtonColor: '#0d6efd' });
-        } else {
-            alert("Akses ditolak\n" + pesan);
+            Swal.fire({ 
+                icon: "error", 
+                title: "Akses ditolak", 
+                text: pesan, 
+                confirmButtonText: "OK", 
+                confirmButtonColor: '#0d6efd' 
+            });
         }
     }
     document.querySelectorAll(".sub-menu-link").forEach(function (a) {
@@ -201,5 +224,5 @@ $kartu_attr = $can_kartu ? '' : 'data-menu="kartu"';
             tolak();
         }
     }, true);
-})();
+});
 </script>

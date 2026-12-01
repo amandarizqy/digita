@@ -3,7 +3,6 @@ $unit_upi = $_SESSION['UnitUpi'] ?? '';
 $unit_ap  = $_SESSION['UnitAp'] ?? '';
 $unit_up  = $_SESSION['UnitUp'] ?? '';
 
-// AMBIL KATA KUNCI PENCARIAN & PAGING
 $keyword = '%' . trim($_GET['q'] ?? '') . '%';
 $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 10;
 if (!in_array($limit, [5, 10, 20, 30])) { $limit = 10; }
@@ -37,12 +36,10 @@ try {
         $params_barang[] = $keyword;
         $params_barang[] = $keyword;
 
-        // Hitung Total Data
         $stmt_count = $conn->prepare("SELECT COUNT(*) FROM master_barang b WHERE $filter_barang");
         $stmt_count->execute($params_barang);
         $total_data = (int) $stmt_count->fetchColumn();
 
-        // Query Data dengan Aman menggunakan integer langsung untuk LIMIT & OFFSET
         $query_aset = "SELECT b.*, 
                               COALESCE(u.NamaUnit, b.UnitUpi, '-') as NamaUpi,
                               COALESCE(ap.NamaUnit, b.UnitAp, '-') as NamaAp,
@@ -83,7 +80,6 @@ try {
         $params_kartu[] = $keyword;
         $params_kartu[] = $keyword;
 
-        // Hitung Total Data
         $stmt_count = $conn->prepare("SELECT COUNT(*) FROM master_nomor n WHERE $filter_kartu");
         $stmt_count->execute($params_kartu);
         $total_data = (int) $stmt_count->fetchColumn();
@@ -107,79 +103,102 @@ try {
         $list_monitoring = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     } 
-    // --- 3. MONITORING PENGIRIMAN (Fokus Berdasarkan Wilayah Tujuan / Asal) ---
+    // --- 3. MONITORING PENGIRIMAN (Hierarki Unit Pengirim: UI -> AP -> UP) ---
     elseif ($sub === 'pengiriman') {
-        $filter_kirim = "1=1";
+        $filter_kirim = "f.StatusData = 'AKTIF'";
         $params_kirim = [];
 
         if (in_array($kode_hak, ['ML.UP', 'TL.UP', 'SF.UP'])) {
-            $filter_kirim .= " AND (KodeUp = ? OR KodeUp_Tujuan = ?)";
-            $params_kirim[] = $unit_up;
+            $filter_kirim .= " AND f.UnitUp = ?";
             $params_kirim[] = $unit_up;
         } elseif (in_array($kode_hak, ['AM.AP', 'TL.AP', 'SF.AP'])) {
-            // Hanya tampil jika unit AP pengirim atau AP tujuan, atau bawahan UP-nya
-            $filter_kirim .= " AND (KodeAp = ? OR KodeAp_Tujuan = ? OR KodeUp IN (SELECT UnitUp FROM master_up WHERE UnitAp = ?) OR KodeUp_Tujuan IN (SELECT UnitUp FROM master_up WHERE UnitAp = ?))";
-            $params_kirim[] = $unit_ap;
-            $params_kirim[] = $unit_ap;
+            $filter_kirim .= " AND (f.UnitAp = ? OR f.UnitUp IN (SELECT UnitUp FROM master_up WHERE UnitAp = ?))";
             $params_kirim[] = $unit_ap;
             $params_kirim[] = $unit_ap;
         } elseif (in_array($kode_hak, ['MB.UI', 'AM.UI', 'SF.UI', 'SA.KP'])) {
             if ($kode_hak !== 'SA.KP' && !empty($unit_upi)) {
-                $filter_kirim .= " AND (KodeUpi = ? OR KodeUpi_Tujuan = ?)";
-                $params_kirim[] = $unit_upi;
+                $filter_kirim .= " AND f.UnitUpi = ?";
                 $params_kirim[] = $unit_upi;
             }
         }
 
-        $filter_kirim .= " AND NoFormulir LIKE ?";
+        $filter_kirim .= " AND (f.NoFormKirim LIKE ? OR f.NamaAkun LIKE ?)";
+        $params_kirim[] = $keyword;
         $params_kirim[] = $keyword;
 
-        // Hitung Total Data
-        $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_pengiriman WHERE $filter_kirim");
+        $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_pengiriman f WHERE $filter_kirim");
         $stmt_count->execute($params_kirim);
         $total_data = (int) $stmt_count->fetchColumn();
 
-        $query = "SELECT * FROM formulir_pengiriman WHERE $filter_kirim ORDER BY WaktuData DESC LIMIT $limit OFFSET $offset";
+        $query = "SELECT f.*, f.NoFormKirim AS NoFormulir,
+                         COALESCE(up_asal.NamaUnit, ap_asal.NamaUnit, upi_asal.NamaUnit, f.UnitUp, f.UnitAp, f.UnitUpi, '-') AS NamaUnitAsal,
+                         COALESCE(up_tuj.NamaUnit, ap_tuj.NamaUnit, upi_tuj.NamaUnit, f.KodeUpTujuan, f.KodeApTujuan, f.KodeUpiTujuan, '-') AS NamaUnitTujuan,
+                         CASE WHEN p.NoFormKirim IS NOT NULL THEN 'DITERIMA' ELSE 'DIKIRIM' END AS StatusPengiriman
+                  FROM formulir_pengiriman f
+                  LEFT JOIN master_up up_asal ON f.UnitUp = up_asal.UnitUp
+                  LEFT JOIN master_ap ap_asal ON f.UnitAp = ap_asal.UnitAp
+                  LEFT JOIN master_upi upi_asal ON f.UnitUpi = upi_asal.UnitUpi
+                  LEFT JOIN master_up up_tuj ON f.KodeUpTujuan = up_tuj.UnitUp
+                  LEFT JOIN master_ap ap_tuj ON f.KodeApTujuan = ap_tuj.UnitAp
+                  LEFT JOIN master_upi upi_tuj ON f.KodeUpiTujuan = upi_tuj.UnitUpi
+                  LEFT JOIN formulir_penerimaan p ON f.NoFormKirim = p.NoFormKirim
+                  WHERE $filter_kirim 
+                  ORDER BY f.WaktuData DESC 
+                  LIMIT $limit OFFSET $offset";
         
         $stmt = $conn->prepare($query);
         $stmt->execute($params_kirim);
         $list_monitoring = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } 
-    // --- 4. MONITORING PENERIMAAN ---
+    // --- 4. MONITORING PENERIMAAN (Hierarki Unit Penerima + Unit Asal & Tujuan) ---
     elseif ($sub === 'penerimaan') {
-        $filter_terima = "StatusData = 'AKTIF'";
+        $filter_terima = "p.StatusData = 'AKTIF'";
         $params_terima = [];
 
         if (in_array($kode_hak, ['ML.UP', 'TL.UP', 'SF.UP'])) {
-            $filter_terima .= " AND KodeUp = ?";
+            $filter_terima .= " AND p.UnitUp = ?";
             $params_terima[] = $unit_up;
         } elseif (in_array($kode_hak, ['AM.AP', 'TL.AP', 'SF.AP'])) {
-            $filter_terima .= " AND (KodeAp = ? OR KodeUp IN (SELECT UnitUp FROM master_up WHERE UnitAp = ?))";
+            $filter_terima .= " AND (p.UnitAp = ? OR p.UnitUp IN (SELECT UnitUp FROM master_up WHERE UnitAp = ?))";
             $params_terima[] = $unit_ap;
             $params_terima[] = $unit_ap;
         } elseif (in_array($kode_hak, ['MB.UI', 'AM.UI', 'SF.UI', 'SA.KP'])) {
             if ($kode_hak !== 'SA.KP' && !empty($unit_upi)) {
-                $filter_terima .= " AND KodeUpi = ?";
+                $filter_terima .= " AND p.UnitUpi = ?";
                 $params_terima[] = $unit_upi;
             }
         }
 
-        $filter_terima .= " AND NoFormulir LIKE ?";
+        $filter_terima .= " AND (p.NoFormulir LIKE ? OR p.NoFormKirim LIKE ? OR p.NamaAkun LIKE ?)";
+        $params_terima[] = $keyword;
+        $params_terima[] = $keyword;
         $params_terima[] = $keyword;
 
-        // Hitung Total Data
-        $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_penerimaan WHERE $filter_terima");
+        $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_penerimaan p WHERE $filter_terima");
         $stmt_count->execute($params_terima);
         $total_data = (int) $stmt_count->fetchColumn();
 
-        $query = "SELECT * FROM formulir_penerimaan WHERE $filter_terima ORDER BY WaktuData DESC LIMIT $limit OFFSET $offset";
+        $query = "SELECT p.*,
+                         COALESCE(up_asal.NamaUnit, ap_asal.NamaUnit, upi_asal.NamaUnit, k.UnitUp, k.UnitAp, k.UnitUpi, '-') AS NamaUnitAsal,
+                         COALESCE(up_tuj.NamaUnit, ap_tuj.NamaUnit, upi_tuj.NamaUnit, p.UnitUp, p.UnitAp, p.UnitUpi, '-') AS NamaUnitTujuan
+                  FROM formulir_penerimaan p
+                  LEFT JOIN formulir_pengiriman k ON p.NoFormKirim = k.NoFormKirim
+                  LEFT JOIN master_up up_asal ON k.UnitUp = up_asal.UnitUp
+                  LEFT JOIN master_ap ap_asal ON k.UnitAp = ap_asal.UnitAp
+                  LEFT JOIN master_upi upi_asal ON k.UnitUpi = upi_asal.UnitUpi
+                  LEFT JOIN master_up up_tuj ON p.UnitUp = up_tuj.UnitUp
+                  LEFT JOIN master_ap ap_tuj ON p.UnitAp = ap_tuj.UnitAp
+                  LEFT JOIN master_upi upi_tuj ON p.UnitUpi = upi_tuj.UnitUpi
+                  WHERE $filter_terima 
+                  ORDER BY p.WaktuData DESC 
+                  LIMIT $limit OFFSET $offset";
         
         $stmt = $conn->prepare($query);
         $stmt->execute($params_terima);
         $list_monitoring = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     } 
-    // --- 5. MONITORING RIWAYAT PULSA ---
+    // --- 5. MONITORING RIWAYAT PULSA (Hierarki Unit: UI -> AP -> UP) ---
     elseif ($sub === 'pulsa') {
         $filter_pulsa = "JumlahKredit IS NOT NULL";
         $params_pulsa = [];
@@ -202,7 +221,6 @@ try {
         $params_pulsa[] = $keyword;
         $params_pulsa[] = $keyword;
 
-        // Hitung Total Data
         $stmt_count = $conn->prepare("SELECT COUNT(*) FROM master_nomor WHERE $filter_pulsa");
         $stmt_count->execute($params_pulsa);
         $total_data = (int) $stmt_count->fetchColumn();
@@ -214,7 +232,6 @@ try {
         $list_monitoring = $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    // Kalkulasi Total Halaman Paging
     $total_pages = ceil(($total_data ?? 0) / $limit);
     if ($total_pages < 1) { $total_pages = 1; }
     if ($page > $total_pages) { $page = $total_pages; }

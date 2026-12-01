@@ -2,29 +2,12 @@
 $kode_hak = $_SESSION['KodeHak'] ?? '';
 $allowed_roles = ['TL.AP', 'TL.UP', 'SA.KP']; 
 if (!in_array($kode_hak, $allowed_roles)) {
-    echo "
-        <!DOCTYPE html>
-        <html lang='id'>
-        <head>
-            <meta charset='UTF-8'>
-            <script src='https://cdn.jsdelivr.net/npm/sweetalert2@11'></script>
-        </head>
-        <body class='bg-light'>
-            <script>
-                Swal.fire({
-                    icon: 'error',
-                    title: 'Akses ditolak',
-                    text: 'Anda tidak memiliki wewenang untuk membuka menu ini.',
-                    confirmButtonText: 'OK',
-                    confirmButtonColor: '#0d6efd',
-                    allowOutsideClick: false
-                }).then(() => {
-                    window.location.href = 'index.php?page=pengadaan&menu=penerimaan&view=daftar';
-                });
-            </script>
-        </body>
-        </html>
-    ";
+    $_SESSION['swal_alert'] = [
+        'icon'  => 'error',
+        'title' => 'Akses ditolak',
+        'text'  => 'Anda tidak memiliki wewenang untuk membuka menu ini.'
+    ];
+    header("Location: index.php?page=pengadaan&menu=penerimaan&view=daftar");
     exit;
 }
 
@@ -86,10 +69,10 @@ if ($sub === 'aktivasi') {
         $data['list_kartu'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
         $data['paging'] = [
-            'total_data'  => $total_data,
-            'total_pages' => $total_pages,
-            'current_page'=> $page,
-            'limit'       => $limit
+            'total_data'   => $total_data,
+            'total_pages'  => $total_pages,
+            'current_page' => $page,
+            'limit'        => $limit
         ];
         
     } elseif ($view === 'baru') {
@@ -113,7 +96,6 @@ if ($sub === 'aktivasi') {
         if ($page < 1) { $page = 1; }
         $offset = ($page - 1) * $limit;
 
-        // PERBAIKAN: Menampilkan SEMUA nomor kartu (menghilangkan filter JumlahKredit IS NOT NULL agar kartu yang belum pernah isi pulsa tetap tampil)
         $query_count = "SELECT COUNT(*) as total 
                         FROM master_nomor 
                         WHERE $filter_query AND (SimId LIKE :keyword OR NomorAkun LIKE :keyword)";
@@ -143,7 +125,6 @@ if ($sub === 'aktivasi') {
         
         $data['list_pulsa'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
-        // Ambil daftar lengkap seluruh kartu untuk dropdown Smart Search di modal isi pulsa
         $query_all_kartu = "SELECT SimId, NomorAkun FROM master_nomor WHERE $filter_query ORDER BY SimId ASC";
         $stmt_all = $conn->prepare($query_all_kartu);
         if ($kode_hak !== 'SA.KP') { $stmt_all->bindParam(':lokasi', $lokasi); }
@@ -151,10 +132,10 @@ if ($sub === 'aktivasi') {
         $data['all_kartu'] = $stmt_all->fetchAll(PDO::FETCH_ASSOC);
 
         $data['paging'] = [
-            'total_data'  => $total_data,
-            'total_pages' => $total_pages,
-            'current_page'=> $page,
-            'limit'       => $limit
+            'total_data'   => $total_data,
+            'total_pages'  => $total_pages,
+            'current_page' => $page,
+            'limit'        => $limit
         ];
     }
 }
