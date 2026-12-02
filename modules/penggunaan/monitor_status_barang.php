@@ -18,6 +18,12 @@ foreach ([$tabel_outbox, $tabel_inbox] as $id) if (!preg_match('/^\w+(\.\w+)?$/'
 $q = fn(string $n) => '`' . str_replace('.', '`.`', $n) . '`';
 $last9 = fn($n) => substr(preg_replace('/\D/', '', (string) $n), -9);
 
+// Normalisasi StatusRelay: nilai di DB tidak seragam (ON / OFF / "LISTRIK MENYALA - BERHASIL (RELAY NC)" / "LISTRIK PADAM - ...").
+// Kondisi ON  : berisi MENYALA atau NYALA, atau persis 'ON'.
+// Kondisi OFF : berisi PADAM, MATI, atau persis 'OFF'.
+$relay_on  = "(UPPER(TRIM(b.StatusRelay)) = 'ON'  OR UPPER(b.StatusRelay) LIKE '%MENYALA%' OR UPPER(b.StatusRelay) LIKE '%NYALA%')";
+$relay_off = "(UPPER(TRIM(b.StatusRelay)) = 'OFF' OR UPPER(b.StatusRelay) LIKE '%PADAM%'   OR UPPER(b.StatusRelay) LIKE '%PUTUS%')";
+
 $u         = pg_unit_akun($conn);
 $unit_siap = $u['upi'] !== '';
 $f = $unit_siap ? pg_filter_unit($conn, $u) : ['perlu_filter' => false, 'error' => '', 'label' => '', 'par_unit' => [], 'u_eff' => $u, 'sel_ap' => '', 'sel_up' => '', 'opsi_ap' => [], 'opsi_up' => []];
@@ -84,7 +90,8 @@ if (!$unit_siap) {
         if ($pasang === 'ya')    $w[] = 'b.IdPel IS NOT NULL';
         if ($pasang === 'tidak') $w[] = 'b.IdPel IS NULL';
         if ($status !== '') { $w[] = 'b.StatusData = :st'; $p[':st'] = $status; }
-        if ($relay !== '')  { $w[] = 'b.StatusRelay = :rl'; $p[':rl'] = $relay; }
+        if ($relay === 'ON')  $w[] = $relay_on;
+        if ($relay === 'OFF') $w[] = $relay_off;
         if ($proses === 'ya') $w[] = $ada_tiket;
         if ($keyword !== '') {
             $w[] = '(b.NoRef LIKE :k1 OR b.IdPel LIKE :k2 OR b.SimId LIKE :k3 OR b.ImeiModem LIKE :k4 OR l.Nama LIKE :k5 OR v.NomorBarang LIKE :k6)';
@@ -127,7 +134,7 @@ if (!$unit_siap) {
             }
         }
     } catch (Throwable $e) {
-        $pesan_error = 'Gagal memuat status barang: ' . pg_e($e->getMessage())
+        $pesan_error = 'Gagal memuat status S41: ' . pg_e($e->getMessage())
                      . ' (periksa hak SELECT akun database pada tabel/view terkait, dan kesamaan collation bila error "Illegal mix of collations").';
     }
 }

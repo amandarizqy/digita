@@ -82,7 +82,7 @@ function pg_menu(): array
                 'monitor_ami'       => ['AMI', 'bi-robot'],
                 'monitor_amr'       => ['AMR', 'bi-person-gear'],
                 'monitor_sdu'       => ['SDU', 'bi-person-gear'],
-                'monitor_status_barang' => ['Status Barang', 'bi-box-seam'],
+                'monitor_status_barang' => ['Status S41', 'bi-box-seam'],
             ],
         ],
     ];
