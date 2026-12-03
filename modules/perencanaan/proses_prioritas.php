@@ -15,11 +15,18 @@ $pesan_sukses    = "";
 $pesan_error     = "";
 $tabel_belum_ada = false;
 
-// Periode yang diproses (sama dengan modul proses_risiko)
-$periode_filter = pr_periode();
+// Periode yang diproses = rentang bulan tagihan (YYYYMM s/d YYYYMM), sama dengan modul proses_risiko.
+// Hasil disimpan per tahun (kolom Periode bertipe YEAR), jadi rentang harus berada di satu tahun yang sama.
+$rentang        = pr_rentang();
+$periode_filter = $rentang['tahun'];
+$bln_dari       = $rentang['dari'];
+$bln_sampai     = $rentang['sampai'];
+$pesan_info     = $rentang['pesan'];
 
 // ------------------------------------------------------------------
-// 1. Unit pengguna dari session
+// 1. Unit pengguna (session) + pemilih wilayah UPI -> AP -> UP
+//    Sama persis dengan modul proses_risiko: UPI dari akun; AP lalu UP dipilih pengguna,
+//    atau terkunci bila akun sudah terikat ke AP / UP tertentu.
 // ------------------------------------------------------------------
 $namaAkun = $_SESSION['NamaAkun'] ?? '';
 $unitUp   = NULL;
@@ -31,6 +38,7 @@ if (!empty($namaAkun)) {
         $stmt_user = $conn->prepare("SELECT UnitUp, UnitAp, UnitUpi FROM master_pengguna WHERE NamaAkun = ?");
         $stmt_user->execute([$namaAkun]);
         $user_data = $stmt_user->fetch(PDO::FETCH_ASSOC);
+
         if ($user_data) {
             $unitUp  = $user_data['UnitUp']  ?: NULL;
             $unitAp  = $user_data['UnitAp']  ?: NULL;
@@ -41,61 +49,86 @@ if (!empty($namaAkun)) {
     }
 }
 
-// ------------------------------------------------------------------
-// 1b. Wilayah kerja pengguna (UPI -> AP -> UP) + nama singkat untuk tampilan
-// ------------------------------------------------------------------
-$wilayah_valid = !empty($unitAp);          // minimal harus punya Unit AP (atau UP yang otomatis berinduk AP)
-$up_terkunci   = !empty($unitUp);
-$sel_up        = $up_terkunci ? $unitUp : trim((string) ($_POST['unit_up'] ?? $_GET['unit_up'] ?? ''));
-$opsi_up       = [];                       // [kode => SingkatanNama]
-$nama_upi      = $unitUpi;
-$nama_ap       = $unitAp;
-$nama_up       = $unitUp;
+if (empty($unitUpi)) {
+    $pesan_error = trim($pesan_error . " Akun Anda belum memiliki Unit UPI, sehingga data tidak dapat ditampilkan/diproses.");
+}
 
-if (!$wilayah_valid) {
-    $pesan_error = trim($pesan_error . " Akun Anda belum memiliki Unit AP / Unit UP, sehingga data tidak dapat ditampilkan atau diproses.");
-} else {
+// Pilihan wilayah dari form (POST didahulukan, lalu GET)
+$sel_ap = trim((string) ($_POST['unit_ap'] ?? $_GET['unit_ap'] ?? ''));
+$sel_up = trim((string) ($_POST['unit_up'] ?? $_GET['unit_up'] ?? ''));
+
+$ap_terkunci = !empty($unitAp);
+$up_terkunci = !empty($unitUp);
+if ($ap_terkunci) $sel_ap = $unitAp;
+if ($up_terkunci) $sel_up = $unitUp;
+
+// Daftar pilihan AP & UP (dari master_ap & master_up, dibatasi UPI pengguna).
+// Bentuk: [kode => SingkatanNama]. Kode tetap dipakai untuk filter/nilai form,
+// sedangkan SingkatanNama hanya untuk tampilan.
+$opsi_ap  = [];
+$opsi_up  = [];
+$nama_upi = $unitUpi;
+if (!empty($unitUpi)) {
     try {
-        if (!empty($unitUpi)) {
-            $st = $conn->prepare("SELECT COALESCE(NULLIF(SingkatanNama, ''), UnitUpi) FROM master_upi WHERE UnitUpi = ?");
-            $st->execute([$unitUpi]);
-            $nama_upi = $st->fetchColumn() ?: $unitUpi;
+        // Nama singkat UPI (master_upi)
+        $stmt_nu = $conn->prepare("SELECT COALESCE(NULLIF(SingkatanNama, ''), UnitUpi) FROM master_upi WHERE UnitUpi = ?");
+        $stmt_nu->execute([$unitUpi]);
+        $nama_upi = $stmt_nu->fetchColumn() ?: $unitUpi;
+
+        // AP: dari master_ap (AKTIF), hanya yang berada di bawah UPI pengguna
+        $sql_ap = "SELECT UnitAp, COALESCE(NULLIF(SingkatanNama, ''), UnitAp) AS Nama
+                   FROM master_ap WHERE UnitUpi = :upi AND StatusData = 'AKTIF'";
+        $prm_ap = [':upi' => $unitUpi];
+        if ($ap_terkunci) { $sql_ap .= " AND UnitAp = :ap"; $prm_ap[':ap'] = $unitAp; }
+        $stmt_ap = $conn->prepare($sql_ap . " ORDER BY UnitAp");
+        $stmt_ap->execute($prm_ap);
+        $opsi_ap = $stmt_ap->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        // AP yang dipilih harus valid di bawah UPI ini
+        if ($sel_ap !== '' && !isset($opsi_ap[$sel_ap])) {
+            $sel_ap = '';
+            $sel_up = '';
         }
 
-        $st = $conn->prepare("SELECT COALESCE(NULLIF(SingkatanNama, ''), UnitAp) FROM master_ap WHERE UnitAp = ?");
-        $st->execute([$unitAp]);
-        $nama_ap = $st->fetchColumn() ?: $unitAp;
+        if ($sel_ap !== '') {
+            // UP: dari master_up (AKTIF), hanya yang berada di bawah AP terpilih
+            $sql_up = "SELECT UnitUp, COALESCE(NULLIF(SingkatanNama, ''), UnitUp) AS Nama
+                       FROM master_up WHERE UnitAp = :ap AND StatusData = 'AKTIF'";
+            $prm_up = [':ap' => $sel_ap];
+            if ($up_terkunci) { $sql_up .= " AND UnitUp = :up"; $prm_up[':up'] = $unitUp; }
+            $stmt_up = $conn->prepare($sql_up . " ORDER BY UnitUp");
+            $stmt_up->execute($prm_up);
+            $opsi_up = $stmt_up->fetchAll(PDO::FETCH_KEY_PAIR);
+        }
 
-        if ($up_terkunci) {
-            $st = $conn->prepare("SELECT COALESCE(NULLIF(SingkatanNama, ''), UnitUp) FROM master_up WHERE UnitUp = ?");
-            $st->execute([$unitUp]);
-            $nama_up = $st->fetchColumn() ?: $unitUp;
-        } else {
-            // Pengguna tingkat AP: boleh memilih salah satu UP di bawah AP-nya
-            $st = $conn->prepare("
-                SELECT UnitUp, COALESCE(NULLIF(SingkatanNama, ''), UnitUp) AS Nama
-                FROM master_up WHERE UnitAp = :ap AND StatusData = 'AKTIF' ORDER BY UnitUp
-            ");
-            $st->execute([':ap' => $unitAp]);
-            $opsi_up = $st->fetchAll(PDO::FETCH_KEY_PAIR);
-
-            if ($sel_up !== '' && !isset($opsi_up[$sel_up])) $sel_up = '';   // pilihan tidak valid -> semua UP
-            $nama_up = $sel_up !== '' ? $opsi_up[$sel_up] : '';
+        // UP yang dipilih harus valid di bawah AP ini
+        if ($sel_up !== '' && !isset($opsi_up[$sel_up])) {
+            $sel_up = '';
         }
     } catch (PDOException $e) {
-        $pesan_error = trim($pesan_error . " Gagal memuat data unit");
+        $pesan_error = trim($pesan_error . " Gagal memuat daftar unit");
     }
 }
 
-$scope_label = ($nama_upi ?: '-') . ' › ' . ($nama_ap ?: '-') . (($nama_up ?? '') !== '' ? ' › ' . $nama_up : ' › Semua UP');
+// Label wilayah untuk pesan/konfirmasi (memakai SingkatanNama)
+$nama_ap = $sel_ap !== '' ? ($opsi_ap[$sel_ap] ?? $sel_ap) : '';
+$nama_up = $sel_up !== '' ? ($opsi_up[$sel_up] ?? $sel_up) : '';
+$scope_label = ($nama_upi ?: '-')
+             . ($nama_ap !== '' ? ' › ' . $nama_ap : '')
+             . ($nama_up !== '' ? ' › ' . $nama_up : '');
 
-// Kondisi SQL wilayah untuk kolom UnitUpi/UnitAp/UnitUp pada alias/tabel tertentu
-$build_scope = function (string $a) use ($wilayah_valid, $unitUpi, $unitAp, $sel_up) {
-    if (!$wilayah_valid) return ['1 = 0', []];
-    $c = ["$a.UnitAp = :s_ap"];
-    $p = [':s_ap' => $unitAp];
-    if (!empty($unitUpi)) { $c[] = "$a.UnitUpi = :s_upi"; $p[':s_upi'] = $unitUpi; }
-    if ($sel_up !== '')   { $c[] = "$a.UnitUp = :s_up";   $p[':s_up']  = $sel_up; }
+
+$wilayah_valid = !empty($unitUpi);                       // dipakai template
+$siap_proses   = $wilayah_valid && $sel_ap !== '';       // proses butuh Unit AP terpilih
+
+// Pembangun kondisi SQL wilayah (alias tabel yang memuat kolom UnitUpi/UnitAp/UnitUp
+// disesuaikan pemanggil)
+$build_scope = function (string $a) use ($unitUpi, $sel_ap, $sel_up) {
+    if (empty($unitUpi)) return ['1 = 0', []];
+    $c = ["$a.UnitUpi = :s_upi"];
+    $p = [':s_upi' => $unitUpi];
+    if ($sel_ap !== '') { $c[] = "$a.UnitAp = :s_ap"; $p[':s_ap'] = $sel_ap; }
+    if ($sel_up !== '') { $c[] = "$a.UnitUp = :s_up"; $p[':s_up'] = $sel_up; }
     return [implode(' AND ', $c), $p];
 };
 
@@ -138,21 +171,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
     }
 
     if (!$wilayah_valid) {
-        $pesan_error = "Akun Anda belum memiliki Unit AP / Unit UP, proses dibatalkan.";
+        $pesan_error = "Akun Anda belum memiliki Unit UPI, proses dibatalkan.";
+    } elseif ($sel_ap === '') {
+        $pesan_error = "Pilih <strong>Unit AP</strong> terlebih dahulu (UP boleh dikosongkan untuk memeringkat semua UP di AP tersebut).";
+    } elseif (!$rentang['satu_tahun']) {
+        $pesan_error = $rentang['pesan'];
     } elseif ($skala_dipilih < 1 || $skala_dipilih > 9) {
         $pesan_error = "Pilih salah satu Skala Prioritas (1-9) terlebih dahulu!";
     } elseif (min($bobot_dipilih) < 0 || array_sum($bobot_dipilih) !== 100) {
         $pesan_error = "Total bobot harus tepat 100% (saat ini " . array_sum($bobot_dipilih) . "%).";
     } else {
+        // Alur per batch (agar tabel tidak terkunci lama):
+        //   1. Ambil data + hitung peringkat di PHP: hanya baca, LUAR transaksi.
+        //   2. Simpan (upsert) per batch 500, tiap batch = 1 transaksi pendek lalu COMMIT.
+        //      Semua baris proses ini diberi cap waktu yang sama (DiprosesPada).
+        //   3. Terakhir, hasil lama skala ini yang cap waktunya lebih lama (pelanggan yang sudah tidak
+        //      di skala ini) dihapus per 1000 baris. Bila terhenti di tengah, jalankan ulang skala yang sama.
+        $UKURAN_BATCH  = 500;
+        $batch_total   = 0;
+        $batch_selesai = 0;
         try {
             set_time_limit(300);
             ini_set('memory_limit', '512M');
 
-            $conn->beginTransaction();
-
-            // Ambil pelanggan pada skala terpilih HANYA di wilayah pengguna (unit pada
-            // kategorisasi_risiko) + 3 indikator dari tagihan periode terkait.
-            // Definisi indikator sama dengan modul proses_risiko.
+            // Pelanggan pada skala terpilih di wilayah pengguna (unit pada kategorisasi_risiko) + 3 indikator
+            // dari tagihan DI DALAM RENTANG bulan terpilih. Definisi indikator sama dengan modul proses_risiko.
             [$scope_k_sql, $scope_k_par] = $build_scope('k');
             $sql_grup = "
                 SELECT 
@@ -164,34 +207,71 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
                     COALESCE(SUM(CASE WHEN p.IdPel IS NOT NULL AND p.TglBayar IS NOT NULL AND DAY(p.TglBayar) > 20 THEN 1 ELSE 0 END), 0) AS late_count,
                     COALESCE(SUM(CASE WHEN p.IdPel IS NOT NULL AND (p.TglBayar IS NULL OR DATE_FORMAT(p.TglBayar, '%Y%m') > p.ThBlRek) THEN 1 ELSE 0 END), 0) AS lewat_bulan_count
                 FROM kategorisasi_risiko k
-                LEFT JOIN dil d ON d.Idpel = k.IdPel
-                LEFT JOIN pelunasan_ap2t p ON p.IdPel = k.IdPel AND LEFT(p.ThBlRek, 4) = :periode_p
+                LEFT JOIN pelunasan_ap2t p ON p.IdPel = k.IdPel AND p.ThBlRek BETWEEN :bln_dari AND :bln_sampai
                 WHERE k.Periode = :periode_k AND k.SkalaPrioritas = :skala
                   AND $scope_k_sql
                 GROUP BY k.IdPel
             ";
             $stmt_grup = $conn->prepare($sql_grup);
             $stmt_grup->execute(array_merge([
-                ':periode_p' => $periode_filter,
-                ':periode_k' => $periode_filter,
-                ':skala'     => $skala_dipilih,
+                ':bln_dari'   => $bln_dari,
+                ':bln_sampai' => $bln_sampai,
+                ':periode_k'  => $periode_filter,
+                ':skala'      => $skala_dipilih,
             ], $scope_k_par));
             $rows = $stmt_grup->fetchAll(PDO::FETCH_ASSOC);
 
             if (empty($rows)) {
-                throw new Exception("Tidak ada pelanggan pada Skala Prioritas $skala_dipilih untuk Periode $periode_filter di wilayah " . htmlspecialchars($scope_label) . ". Jalankan 'Proses Risiko' terlebih dahulu.");
+                throw new PrPesanException("Tidak ada pelanggan pada Skala Prioritas $skala_dipilih untuk tahun $periode_filter di wilayah " . htmlspecialchars($scope_label) . ". Jalankan 'Proses Risiko' terlebih dahulu.");
             }
 
             $ranked = hitungPeringkatPrioritas($rows, $bobot_dipilih[0], $bobot_dipilih[1], $bobot_dipilih[2]);
+            unset($rows);
 
-            // Bersihkan hasil lama untuk skala ini HANYA di wilayah pengguna (jangan menyentuh wilayah lain)
+            // Cap waktu proses ini (jam DB). Harus LEBIH BARU dari cap hasil lama skala ini di wilayah yang sama,
+            // karena hasil lama dikenali dari cap yang lebih kecil (resolusi detik).
             [$scope_h_sql, $scope_h_par] = $build_scope('hasil_prioritas');
-            $stmt_del = $conn->prepare("DELETE FROM hasil_prioritas WHERE Periode = :periode AND SkalaPrioritas = :skala AND $scope_h_sql");
-            $stmt_del->execute(array_merge([':periode' => $periode_filter, ':skala' => $skala_dipilih], $scope_h_par));
+            $cap_waktu = (string) $conn->query("SELECT NOW()")->fetchColumn();
+            $stmt_lama = $conn->prepare("SELECT MAX(DiprosesPada) FROM hasil_prioritas WHERE Periode = :periode AND SkalaPrioritas = :skala AND $scope_h_sql");
+            $stmt_lama->execute(array_merge([':periode' => $periode_filter, ':skala' => $skala_dipilih], $scope_h_par));
+            $cap_lama = $stmt_lama->fetchColumn();
+            if ($cap_lama !== false && $cap_lama !== null && $cap_lama >= $cap_waktu) {
+                sleep(1);
+                $cap_waktu = (string) $conn->query("SELECT NOW()")->fetchColumn();
+            }
 
-            $placeholder_row = '(' . implode(',', array_fill(0, 16, '?')) . ',NOW())';
+            $sql_awal = "
+                INSERT INTO hasil_prioritas (
+                    Periode, IdPel, SkalaPrioritas, Peringkat,
+                    TotalTagihan, JumlahTelat, JumlahLewatBulan, SkorPrioritas,
+                    MetodePeringkat, BobotNominal, BobotTelat, BobotTunggak,
+                    UnitUp, UnitAp, UnitUpi, DiprosesOleh, DiprosesPada
+                ) VALUES ";
+            $sql_akhir = "
+                ON DUPLICATE KEY UPDATE
+                    SkalaPrioritas   = VALUES(SkalaPrioritas),
+                    Peringkat        = VALUES(Peringkat),
+                    TotalTagihan     = VALUES(TotalTagihan),
+                    JumlahTelat      = VALUES(JumlahTelat),
+                    JumlahLewatBulan = VALUES(JumlahLewatBulan),
+                    SkorPrioritas    = VALUES(SkorPrioritas),
+                    MetodePeringkat  = VALUES(MetodePeringkat),
+                    BobotNominal     = VALUES(BobotNominal),
+                    BobotTelat       = VALUES(BobotTelat),
+                    BobotTunggak     = VALUES(BobotTunggak),
+                    UnitUp           = VALUES(UnitUp),
+                    UnitAp           = VALUES(UnitAp),
+                    UnitUpi          = VALUES(UnitUpi),
+                    DiprosesOleh     = VALUES(DiprosesOleh),
+                    DiprosesPada     = VALUES(DiprosesPada)
+            ";
+            $placeholder_row = '(' . implode(',', array_fill(0, 17, '?')) . ')';
 
-            foreach (array_chunk($ranked, 500) as $chunk) {
+            $batches     = array_chunk($ranked, $UKURAN_BATCH);
+            $batch_total = count($batches);
+
+            foreach ($batches as $chunk) {
+                set_time_limit(120);   // jam batas waktu diulang tiap batch
                 $ph   = [];
                 $vals = [];
                 foreach ($chunk as $r) {
@@ -205,56 +285,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
                         $r['unit_up']  ?: $unitUp,
                         $r['unit_ap']  ?: $unitAp,
                         $r['unit_upi'] ?: $unitUpi,
-                        $namaAkun
+                        $namaAkun,
+                        $cap_waktu
                     );
                 }
-
-                $sql_insert = "
-                    INSERT INTO hasil_prioritas (
-                        Periode, IdPel, SkalaPrioritas, Peringkat,
-                        TotalTagihan, JumlahTelat, JumlahLewatBulan, SkorPrioritas,
-                        MetodePeringkat, BobotNominal, BobotTelat, BobotTunggak,
-                        UnitUp, UnitAp, UnitUpi, DiprosesOleh, DiprosesPada
-                    ) VALUES " . implode(',', $ph) . "
-                    ON DUPLICATE KEY UPDATE
-                        SkalaPrioritas   = VALUES(SkalaPrioritas),
-                        Peringkat        = VALUES(Peringkat),
-                        TotalTagihan     = VALUES(TotalTagihan),
-                        JumlahTelat      = VALUES(JumlahTelat),
-                        JumlahLewatBulan = VALUES(JumlahLewatBulan),
-                        SkorPrioritas    = VALUES(SkorPrioritas),
-                        MetodePeringkat  = VALUES(MetodePeringkat),
-                        BobotNominal     = VALUES(BobotNominal),
-                        BobotTelat       = VALUES(BobotTelat),
-                        BobotTunggak     = VALUES(BobotTunggak),
-                        UnitUp           = VALUES(UnitUp),
-                        UnitAp           = VALUES(UnitAp),
-                        UnitUpi          = VALUES(UnitUpi),
-                        DiprosesOleh     = VALUES(DiprosesOleh),
-                        DiprosesPada     = VALUES(DiprosesPada)
-                ";
-                $conn->prepare($sql_insert)->execute($vals);
+                $sql_batch = $sql_awal . implode(',', $ph) . $sql_akhir;
+                pr_transaksi_batch($conn, function () use ($conn, $sql_batch, $vals) {
+                    $conn->prepare($sql_batch)->execute($vals);
+                });
+                $batch_selesai++;
             }
 
-            $conn->commit();
+            // Bersihkan hasil lama skala ini di wilayah pengguna yang tidak ikut diproses kali ini (per 1000 baris)
+            $sql_del = "DELETE FROM hasil_prioritas WHERE Periode = :periode AND SkalaPrioritas = :skala AND DiprosesPada < :t0 AND $scope_h_sql LIMIT 1000";
+            $prm_del = array_merge([':periode' => $periode_filter, ':skala' => $skala_dipilih, ':t0' => $cap_waktu], $scope_h_par);
+            do {
+                $terhapus = pr_transaksi_batch($conn, function () use ($conn, $sql_del, $prm_del) {
+                    $st = $conn->prepare($sql_del);
+                    $st->execute($prm_del);
+                    return $st->rowCount();
+                });
+            } while ($terhapus >= 1000);
 
             $jumlah = count($ranked);
-            $pesan_sukses = "Pemeringkatan <strong>Skala Prioritas $skala_dipilih</strong> (Periode $periode_filter, wilayah <strong>"
+            $pesan_sukses = "Pemeringkatan <strong>Skala Prioritas $skala_dipilih</strong> (periode " . htmlspecialchars($rentang['label']) . ", wilayah <strong>"
                           . htmlspecialchars($scope_label) . "</strong>, metode "
                           . htmlspecialchars(labelMetodePeringkat($metode_dipilih)) . ") berhasil: <strong>"
-                          . number_format($jumlah) . " pelanggan</strong> diperingkat. "
+                          . number_format($jumlah) . " pelanggan</strong> diperingkat ($batch_total batch). "
                           . "<a href=\"" . pr_e(pr_url('hasil_prioritas', ['skala' => $skala_dipilih])) . "\" class=\"alert-link\">Lihat hasilnya &rarr;</a>";
+        } catch (PrPesanException $e) {
+            $pesan_error = $e->getMessage();
         } catch (PDOException $e) {
-            if ($conn->inTransaction()) $conn->rollBack();
             if ($e->getCode() === '42S02') {
                 $tabel_belum_ada = true;
                 $pesan_error = "Tabel <code>hasil_prioritas</code> belum dibuat. Jalankan file <code>hasil_prioritas.sql</code> terlebih dahulu.";
             } else {
                 $pesan_error = "Gagal memproses pemeringkatan";
+                if ($batch_selesai > 0) {
+                    $pesan_error .= ". $batch_selesai dari $batch_total batch sudah tersimpan sehingga peringkat skala ini belum konsisten; jalankan ulang skala yang sama.";
+                }
             }
         } catch (Exception $e) {
-            if ($conn->inTransaction()) $conn->rollBack();
-            $pesan_error = "GAGAL";
+            $pesan_error = "Gagal memproses pemeringkatan";
         }
     }
 }
