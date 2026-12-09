@@ -16,7 +16,7 @@ function pc_ambil_fpk(PDO $conn, string $no_fpk, string $sc = '', array $sp = []
                                  o.NoFormOrder, o.KdPetugas,
                                  pd.NoRef AS K_NoRef, pd.SimId AS K_Sim, pd.ImeiModem AS K_Imei, pd.NomorBarang AS K_Kontak, $nm_k AS K_NamaModem,
                                  pp.NoRef AS P_NoRef, pp.SimId AS P_Sim, pp.ImeiModem AS P_Imei, pp.NomorBarang AS P_Kontak, $nm_p AS P_NamaModem,
-                                 b.NoFba,
+                                 b.NoFba, b.TglFba,
                                  bk.PosisiPasang AS K_Posisi, bk.LampuIndikator AS K_Lampu, bk.`Long` AS K_Long, bk.Lat AS K_Lat,
                                  (bk.FotoBarang IS NOT NULL) AS K_FotoBarang, (bk.FotoTerpasang IS NOT NULL) AS K_FotoPasang,
                                  bd.PosisiPasang AS P_Posisi, bd.LampuIndikator AS P_Lampu, bd.`Long` AS P_Long, bd.Lat AS P_Lat,
@@ -46,6 +46,9 @@ function pc_halaman_pk(PDO $conn, array $d, bool $halaman_baru = false): string
     $tgl    = $d['TglFpk'] ? date('d-m-Y', strtotime($d['TglFpk'])) : '-';
     $unit   = trim((string) ($d['NamaUnit'] ?? '')) !== '' ? $d['NamaUnit'] : ($d['UnitUp'] ?? '-');
     $nama_pel = ph_nama_pelanggan($conn, $d['IdPel']);
+    // Tanggal pasang diambil dari Berita Acara; kalau belum dieksekusi dikosongkan (titik-titik) untuk diisi tangan
+    $titik = '.......................';
+    $tgl_pasang = ($ada_ba && !empty($d['TglFba'])) ? date('d-m-Y', strtotime($d['TglFba'])) : $titik;
 
     /** Sisi BONGKAR: alat lama dari FPK. Kolom lapangan (tikor/posisi/lampu/foto) hanya terisi bila BA sudah ada. */
     $K = [
@@ -125,6 +128,7 @@ function pc_halaman_pk(PDO $conn, array $d, bool $halaman_baru = false): string
             <?php $baris_teks('Nomor SIM', 'sim'); ?>
             <?php $baris_teks('Nomor Kontak', 'kontak'); ?>
 
+            <tr><td class="lbl">Tanggal Pasang</td><td><?= $titik ?></td><td><?= ph_e($tgl_pasang) ?></td></tr>
             <tr><td class="lbl">Tikor</td><td><?= $tikor($K) ?></td><td><?= $tikor($P) ?></td></tr>
             <?php $baris_pilihan('Posisi', ['PANGKAL' => 'Pangkal', 'TENGAH' => 'Tengah', 'UJUNG' => 'Ujung'], 'pos'); ?>
             <?php $baris_pilihan('Lampu indikator', ['MENYALA' => 'Menyala', 'TIDAK' => 'Tidak Menyala'], 'lampu'); ?>
