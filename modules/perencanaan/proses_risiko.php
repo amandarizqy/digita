@@ -11,15 +11,20 @@ $pesan_sukses = "";
 $pesan_error  = "";
 
 // ==========================================
-// PERIODE YANG DIPROSES
+// PERIODE YANG DIPROSES (RENTANG BULAN)
 // ==========================================
-// Kalkulasi risiko HANYA mengecek/memproses data tagihan periode 2025 (kolom
-// `Periode` di kategorisasi_risiko bertipe YEAR dan merupakan salah satu
-// Primary Key bersama IdPel). Nilai Periode yang disimpan tetap diturunkan
-// dari 4 karakter awal ThBlRek, bukan dari tanggal server.
-$periode_filter = pr_periode();
+// Periode kini berupa rentang tagihan YYYYMM s/d YYYYMM (default: Jan-Des tahun berjalan),
+// dipilih di header lewat pr_rentang(). Tagihan yang dihitung = ThBlRek di dalam rentang itu.
+// Kolom `Periode` di kategorisasi_risiko bertipe YEAR (Primary Key bersama IdPel), jadi
+// rentang WAJIB berada di satu tahun yang sama; nilainya = tahun bulan awal.
+$rentang        = pr_rentang();
+$periode_filter = $rentang['tahun'];
+$bln_dari       = $rentang['dari'];
+$bln_sampai     = $rentang['sampai'];
+$pesan_info     = $rentang['pesan'];          // terisi bila rentang lintas tahun (proses diblokir)
 
-$pesan_info = "";   // (periode default kini ditentukan helper pr_periode(): tahun terbaru yang punya data)
+// Daftar pelanggan HANYA dimuat setelah tombol "Tampilkan" ditekan (?tampil=1), agar halaman cepat terbuka.
+$tampil = ($_GET['tampil'] ?? '') === '1';
 
 // ==========================================
 // 1. UNIT PENGGUNA (SESSION) + HIERARKI WILAYAH
@@ -219,242 +224,276 @@ if (isset($_GET['action_crud']) && $_GET['action_crud'] === 'hapus') {
 }
 
 // ==========================================
-// LOGIKA CRUD: KALKULASI PROSES RISIKO (CREATE / UPSERT)
+// LOGIKA CRUD: KALKULASI PROSES RISIKO (CREATE / UPSERT) -- PER BATCH
 // ==========================================
+// Alur (agar tabel tidak terkunci lama):
+//   1. Ambang P10/P70 + daftar IdPel yang memenuhi syarat dihitung LUAR transaksi (hanya baca).
+//   2. IdPel dibagi per batch (500). Tiap batch = 1 transaksi pendek (DIL + upsert risiko) lalu langsung COMMIT,
+//      jadi kunci baris dilepas tiap batch dan pengguna lain tidak menunggu seluruh proses.
+//   3. Proses bersifat idempoten (upsert): bila terhenti di tengah, jalankan ulang untuk melanjutkan.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || isset($_POST['proses_semua']))) {
 
     $is_proses_semua = isset($_POST['proses_semua']);
-    $selected_idpel  = $_POST['idpel_list'] ?? [];
+    $selected_idpel  = array_values(array_filter((array) ($_POST['idpel_list'] ?? []), 'is_scalar'));
 
     if (empty($unitUpi)) {
         $pesan_error = "Akun Anda belum memiliki Unit UPI, proses dibatalkan.";
     } elseif ($sel_ap === '') {
         $pesan_error = "Pilih <strong>Unit AP</strong> terlebih dahulu (UP boleh dikosongkan untuk memproses semua UP di AP tersebut).";
+    } elseif (!$rentang['satu_tahun']) {
+        $pesan_error = $rentang['pesan'];
     } elseif ($is_proses_semua || !empty($selected_idpel)) {
+        $UKURAN_BATCH  = 500;
+        $batch_total   = 0;
+        $batch_selesai = 0;
         try {
             set_time_limit(300);
             ini_set('memory_limit', '512M');
 
-            $conn->beginTransaction();
+            // 1. Threshold P10 & P70 dari populasi tagihan DI DALAM RENTANG (seluruh unit, agar ambang konsisten antar unit)
+            $prm_rentang = [':bln_dari' => $bln_dari, ':bln_sampai' => $bln_sampai];
 
-            // 1. Hitung threshold P10 & P70 dari populasi -- HANYA dari tagihan Periode 2025
-            //    (populasi acuan = seluruh periode, agar ambang konsisten antar unit)
-            $stmt_total = $conn->prepare("SELECT COUNT(DISTINCT IdPel) FROM pelunasan_ap2t WHERE LEFT(ThBlRek, 4) = :periode");
-            $stmt_total->execute([':periode' => $periode_filter]);
+            $stmt_total = $conn->prepare("SELECT COUNT(DISTINCT IdPel) FROM pelunasan_ap2t WHERE ThBlRek BETWEEN :bln_dari AND :bln_sampai");
+            $stmt_total->execute($prm_rentang);
             $total_populasi = (int) $stmt_total->fetchColumn();
 
             if ($total_populasi === 0) {
-                throw new Exception("Tidak ada data pelunasan_ap2t untuk periode $periode_filter!");
+                throw new PrPesanException("Tidak ada data pelunasan_ap2t untuk rentang " . htmlspecialchars($rentang['label']) . "!");
             }
 
             $off_p10 = max(0, (int)floor($total_populasi * 0.10) - 1);
             $off_p70 = max(0, (int)floor($total_populasi * 0.70) - 1);
 
-            $sql_p10 = "
-                SELECT SUM(COALESCE(RpTag, 0) + COALESCE(RpBK, 0)) AS total 
-                FROM pelunasan_ap2t 
-                WHERE LEFT(ThBlRek, 4) = :periode
-                GROUP BY IdPel ORDER BY total ASC LIMIT 1 OFFSET $off_p10
+            $sql_pct = "
+                SELECT SUM(COALESCE(RpTag, 0) + COALESCE(RpBK, 0)) AS total
+                FROM pelunasan_ap2t
+                WHERE ThBlRek BETWEEN :bln_dari AND :bln_sampai
+                GROUP BY IdPel ORDER BY total ASC LIMIT 1 OFFSET %d
             ";
-            $stmt_p10 = $conn->prepare($sql_p10);
-            $stmt_p10->execute([':periode' => $periode_filter]);
+            $stmt_p10 = $conn->prepare(sprintf($sql_pct, $off_p10));
+            $stmt_p10->execute($prm_rentang);
             $p10 = (float) $stmt_p10->fetchColumn();
 
-            $sql_p70 = "
-                SELECT SUM(COALESCE(RpTag, 0) + COALESCE(RpBK, 0)) AS total 
-                FROM pelunasan_ap2t 
-                WHERE LEFT(ThBlRek, 4) = :periode
-                GROUP BY IdPel ORDER BY total ASC LIMIT 1 OFFSET $off_p70
-            ";
-            $stmt_p70 = $conn->prepare($sql_p70);
-            $stmt_p70->execute([':periode' => $periode_filter]);
+            $stmt_p70 = $conn->prepare(sprintf($sql_pct, $off_p70));
+            $stmt_p70->execute($prm_rentang);
             $p70 = (float) $stmt_p70->fetchColumn();
 
-            // 2. Tentukan Scope WHERE
-            //    - Wajib periode 2025 (LEFT(ThBlRek,4))
-            //    - TIDAK ada pengecekan DIL: sumber data langsung pelunasan_ap2t. Pelanggan yang belum
-            //      ada di DIL didaftarkan otomatis (langkah 3a) sebelum hasil risiko disimpan.
-            //    - Wajib berada di wilayah terpilih: UPI (session) -> AP -> UP (opsional)
-            //    - Wajib PosisiSR sudah diisi (atribut interdependensi lokasi, dari input_survey.php)
-            //    - Wajib LevelKepentingan sudah diisi dengan nilai valid (dari input_kepentingan.php,
-            //      TIDAK diturunkan dari PosisiSR)
+            // 2. Scope & daftar IdPel yang siap diproses
+            //    - Tagihan wajib di dalam rentang (ThBlRek BETWEEN dari AND sampai)
+            //    - TIDAK ada pengecekan DIL: sumber langsung pelunasan_ap2t; pelanggan baru didaftarkan otomatis ke DIL
+            //    - Wajib di wilayah terpilih: UPI (session) -> AP -> UP (opsional)
+            //    - Wajib PosisiSR terisi (input_survey.php) dan LevelKepentingan valid (input_kepentingan.php)
             [$scope_sql, $scope_params] = $build_scope('p');
 
-            $params = array_merge([
-                ':periode' => $periode_filter,
-                ':p10'     => $p10,
-                ':p70'     => $p70,
+            $params_dasar = array_merge([
+                ':periode'    => $periode_filter,
+                ':bln_dari'   => $bln_dari,
+                ':bln_sampai' => $bln_sampai,
             ], $scope_params);
 
-            $where_clause = "
-                WHERE LEFT(p.ThBlRek, 4) = :periode
+            $where_dasar = "
+                WHERE p.ThBlRek BETWEEN :bln_dari AND :bln_sampai
                   AND $scope_sql
                   AND k_ext.PosisiSR IS NOT NULL AND k_ext.PosisiSR <> ''
                   AND k_ext.LevelKepentingan IS NOT NULL AND k_ext.LevelKepentingan <> ''
                   AND k_ext.LevelKepentingan IN ('RENDAH', 'MODERAT', 'TINGGI')
             ";
 
+            $sql_ids    = "SELECT DISTINCT p.IdPel FROM pelunasan_ap2t p
+                           INNER JOIN kategorisasi_risiko k_ext ON p.IdPel = k_ext.IdPel AND k_ext.Periode = :periode
+                           $where_dasar";
+            $params_ids = $params_dasar;
             if (!$is_proses_semua) {
-                $in_placeholders = [];
+                $ph_sel = [];
                 foreach ($selected_idpel as $idx => $id) {
-                    $key = ":idpel_" . $idx;
-                    $in_placeholders[] = $key;
-                    $params[$key] = $id;
+                    $ph_sel[] = ":sel_$idx";
+                    $params_ids[":sel_$idx"] = (string) $id;
                 }
-                $where_clause .= " AND p.IdPel IN (" . implode(',', $in_placeholders) . ")";
+                $sql_ids .= " AND p.IdPel IN (" . implode(',', $ph_sel) . ")";
+            }
+            $stmt_ids = $conn->prepare($sql_ids);
+            $stmt_ids->execute($params_ids);
+            $daftar_idpel = $stmt_ids->fetchAll(PDO::FETCH_COLUMN);
+
+            if (empty($daftar_idpel)) {
+                throw new PrPesanException("Tidak ada pelanggan yang siap diproses pada rentang <strong>" . htmlspecialchars($rentang['label'])
+                    . "</strong> di wilayah <strong>" . htmlspecialchars($scope_label) . "</strong>. Pastikan <strong>Posisi SR</strong> dan <strong>Level Kepentingan</strong> sudah diisi dan tagihan pada rentang tersebut ada.");
             }
 
-            // 3a. Daftarkan pelanggan yang akan diproses ke DIL: IdPel + StatusData 'AKTIF' otomatis.
-            //     Dilakukan SEBELUM kategorisasi_risiko agar aman bila ada foreign key ke dil.
-            //     Pelanggan yang sudah ada di DIL tidak diubah (status AKTIF/TIDAK yang sudah dipilih dipertahankan).
-            //     Nama tidak ada di pelunasan_ap2t -> diisi kosong; lengkapi lewat Penggunaan > Input DIL / import Excel DIL.
-            //     Unit (UP/AP/UPI) diisi dari tagihan pelunasan_ap2t, NamaAkun dari akun yang login.
-            $params_dil = $params;
-            unset($params_dil[':p10'], $params_dil[':p70']);
-            $params_dil[':dil_akun'] = mb_substr((string) ($_SESSION['NamaAkun'] ?? ''), 0, 20);
-            $stmt_dil_baru = $conn->prepare("
-                INSERT INTO dil (IdPel, Nama, NamaAkun, UnitUp, UnitAp, UnitUpi, StatusData, WaktuData)
-                SELECT p.IdPel, '', :dil_akun, MAX(p.UnitUp), MAX(p.UnitAp), MAX(p.UnitUpi), 'AKTIF', NOW()
-                FROM pelunasan_ap2t p
-                INNER JOIN kategorisasi_risiko k_ext ON p.IdPel = k_ext.IdPel AND k_ext.Periode = :periode
-                $where_clause
-                GROUP BY p.IdPel
-                ON DUPLICATE KEY UPDATE StatusData = StatusData
-            ");
-            $stmt_dil_baru->execute($params_dil);
-            $dil_baru = $stmt_dil_baru->rowCount();
+            $batches     = array_chunk($daftar_idpel, $UKURAN_BATCH);
+            $batch_total = count($batches);
+            $dil_baru    = 0;
 
-            // 3b. Exec Set-Based Bulk UPSERT
-            //    Struktur berlapis (raw -> ket -> kd -> final) supaya setiap tahap
-            //    hanya mereferensikan kolom hasil subquery sebelumnya (bukan alias
-            //    di level SELECT yang sama), dan supaya matriks Kepentingan x
-            //    Keterlambatan bisa dihitung penuh 3x3 sesuai helper::hitungKemungkinan().
-            //    Unit (Up/Ap/Upi) yang disimpan = unit pada tagihan pelunasan_ap2t pelanggan.
-            $sql_bulk_upsert = "
-                INSERT INTO kategorisasi_risiko (
-                    Periode, IdPel, LevelKeterlambatan, LevelKepentingan, 
-                    LevelKemungkinan, LevelDampak, KuadranKemungkinan, PosisiSR, 
-                    SkalaPrioritas, UnitUp, UnitAp, UnitUpi
-                )
-                SELECT 
-                    kd.periode_val,
-                    kd.IdPel,
-                    kd.lvKeterlambatan,
-                    kd.lvKepentingan,
-                    CASE 
-                        WHEN kd.kuadranKemungkinan IN (1, 2) THEN 'SANGAT JARANG TERJADI'
-                        WHEN kd.kuadranKemungkinan IN (3, 4, 5) THEN 'BISA TERJADI'
-                        ELSE 'SANGAT MUNGKIN TERJADI'
-                    END AS lvKemungkinan,
-                    CASE 
-                        WHEN kd.total_amount <= :p10 THEN 'SANGAT RENDAH'
-                        WHEN kd.total_amount > :p70 THEN 'SANGAT TINGGI'
-                        ELSE 'MODERAT'
-                    END AS lvDampak,
-                    kd.kuadranKemungkinan,
-                    kd.posisi_sr,
-                    CASE 
-                        WHEN kd.kuadranKemungkinan IN (1,2) AND kd.total_amount <= :p10 THEN 1
-                        WHEN kd.kuadranKemungkinan IN (1,2) AND (kd.total_amount > :p10 AND kd.total_amount <= :p70) THEN 2
-                        WHEN kd.kuadranKemungkinan IN (1,2) AND kd.total_amount > :p70 THEN 3
-                        WHEN kd.kuadranKemungkinan IN (3,4,5) AND kd.total_amount <= :p10 THEN 4
-                        WHEN kd.kuadranKemungkinan IN (3,4,5) AND (kd.total_amount > :p10 AND kd.total_amount <= :p70) THEN 5
-                        WHEN kd.kuadranKemungkinan IN (3,4,5) AND kd.total_amount > :p70 THEN 6
-                        WHEN kd.kuadranKemungkinan IN (6,7,8,9) AND kd.total_amount <= :p10 THEN 7
-                        WHEN kd.kuadranKemungkinan IN (6,7,8,9) AND (kd.total_amount > :p10 AND kd.total_amount <= :p70) THEN 8
-                        WHEN kd.kuadranKemungkinan IN (6,7,8,9) AND kd.total_amount > :p70 THEN 9
-                        ELSE 0
-                    END AS skalaPrioritas,
-                    kd.unit_up, kd.unit_ap, kd.unit_upi
-                FROM (
-                    -- LEVEL C: KuadranKemungkinan = matriks penuh 3x3 (LevelKepentingan x LevelKeterlambatan)
-                    SELECT
-                        ket.IdPel,
-                        ket.periode_val,
-                        ket.posisi_sr,
-                        ket.lvKepentingan,
-                        ket.lvKeterlambatan,
-                        ket.total_amount,
-                        ket.unit_up,
-                        ket.unit_ap,
-                        ket.unit_upi,
+            // 3. Proses per batch: 1 batch = 1 transaksi pendek lalu COMMIT
+            foreach ($batches as $paket) {
+                set_time_limit(120);   // jam batas waktu diulang tiap batch
+
+                $ph_b = [];
+                $prm_b = [];
+                foreach ($paket as $i => $id) {
+                    $ph_b[] = ":b$i";
+                    $prm_b[":b$i"] = (string) $id;
+                }
+                $where_clause = $where_dasar . " AND p.IdPel IN (" . implode(',', $ph_b) . ")";
+
+                // 3a. Daftarkan pelanggan batch ini ke DIL (StatusData 'AKTIF'; yang sudah ada tidak diubah).
+                //     Nama tidak ada di pelunasan_ap2t -> kosong; lengkapi lewat Input DIL / import Excel DIL.
+                $params_dil = array_merge($params_dasar, $prm_b, [
+                    ':dil_akun' => mb_substr((string) ($_SESSION['NamaAkun'] ?? ''), 0, 20),
+                ]);
+                $sql_dil = "
+                    INSERT INTO dil (IdPel, Nama, NamaAkun, UnitUp, UnitAp, UnitUpi, StatusData, WaktuData)
+                    SELECT p.IdPel, '', :dil_akun, MAX(p.UnitUp), MAX(p.UnitAp), MAX(p.UnitUpi), 'AKTIF', NOW()
+                    FROM pelunasan_ap2t p
+                    INNER JOIN kategorisasi_risiko k_ext ON p.IdPel = k_ext.IdPel AND k_ext.Periode = :periode
+                    $where_clause
+                    GROUP BY p.IdPel
+                    ON DUPLICATE KEY UPDATE StatusData = StatusData
+                ";
+
+                // 3b. Bulk UPSERT risiko untuk batch ini.
+                //     Struktur berlapis (raw -> ket -> kd -> final), identik dengan helper hitungKeterlambatan/hitungKemungkinan/hitungDampak.
+                //     Unit (Up/Ap/Upi) yang disimpan = unit pada tagihan pelunasan_ap2t pelanggan.
+                $sql_bulk_upsert = "
+                    INSERT INTO kategorisasi_risiko (
+                        Periode, IdPel, LevelKeterlambatan, LevelKepentingan, 
+                        LevelKemungkinan, LevelDampak, KuadranKemungkinan, PosisiSR, 
+                        SkalaPrioritas, UnitUp, UnitAp, UnitUpi
+                    )
+                    SELECT 
+                        kd.periode_val,
+                        kd.IdPel,
+                        kd.lvKeterlambatan,
+                        kd.lvKepentingan,
                         CASE 
-                            WHEN ket.lvKepentingan = 'RENDAH'  AND ket.lvKeterlambatan = 'RENDAH'  THEN 1
-                            WHEN ket.lvKepentingan = 'RENDAH'  AND ket.lvKeterlambatan = 'MODERAT' THEN 2
-                            WHEN ket.lvKepentingan = 'RENDAH'  AND ket.lvKeterlambatan = 'TINGGI'  THEN 3
-                            WHEN ket.lvKepentingan = 'MODERAT' AND ket.lvKeterlambatan = 'RENDAH'  THEN 4
-                            WHEN ket.lvKepentingan = 'MODERAT' AND ket.lvKeterlambatan = 'MODERAT' THEN 5
-                            WHEN ket.lvKepentingan = 'MODERAT' AND ket.lvKeterlambatan = 'TINGGI'  THEN 6
-                            WHEN ket.lvKepentingan = 'TINGGI'  AND ket.lvKeterlambatan = 'RENDAH'  THEN 7
-                            WHEN ket.lvKepentingan = 'TINGGI'  AND ket.lvKeterlambatan = 'MODERAT' THEN 8
-                            WHEN ket.lvKepentingan = 'TINGGI'  AND ket.lvKeterlambatan = 'TINGGI'  THEN 9
+                            WHEN kd.kuadranKemungkinan IN (1, 2) THEN 'SANGAT JARANG TERJADI'
+                            WHEN kd.kuadranKemungkinan IN (3, 4, 5) THEN 'BISA TERJADI'
+                            ELSE 'SANGAT MUNGKIN TERJADI'
+                        END AS lvKemungkinan,
+                        CASE 
+                            WHEN kd.total_amount <= :p10 THEN 'SANGAT RENDAH'
+                            WHEN kd.total_amount > :p70 THEN 'SANGAT TINGGI'
+                            ELSE 'MODERAT'
+                        END AS lvDampak,
+                        kd.kuadranKemungkinan,
+                        kd.posisi_sr,
+                        CASE 
+                            WHEN kd.kuadranKemungkinan IN (1,2) AND kd.total_amount <= :p10 THEN 1
+                            WHEN kd.kuadranKemungkinan IN (1,2) AND (kd.total_amount > :p10 AND kd.total_amount <= :p70) THEN 2
+                            WHEN kd.kuadranKemungkinan IN (1,2) AND kd.total_amount > :p70 THEN 3
+                            WHEN kd.kuadranKemungkinan IN (3,4,5) AND kd.total_amount <= :p10 THEN 4
+                            WHEN kd.kuadranKemungkinan IN (3,4,5) AND (kd.total_amount > :p10 AND kd.total_amount <= :p70) THEN 5
+                            WHEN kd.kuadranKemungkinan IN (3,4,5) AND kd.total_amount > :p70 THEN 6
+                            WHEN kd.kuadranKemungkinan IN (6,7,8,9) AND kd.total_amount <= :p10 THEN 7
+                            WHEN kd.kuadranKemungkinan IN (6,7,8,9) AND (kd.total_amount > :p10 AND kd.total_amount <= :p70) THEN 8
+                            WHEN kd.kuadranKemungkinan IN (6,7,8,9) AND kd.total_amount > :p70 THEN 9
                             ELSE 0
-                        END AS kuadranKemungkinan
+                        END AS skalaPrioritas,
+                        kd.unit_up, kd.unit_ap, kd.unit_upi
                     FROM (
-                        -- LEVEL B: LevelKeterlambatan dari counter mentah (sama seperti helper::hitungKeterlambatan)
+                        -- LEVEL C: KuadranKemungkinan = matriks penuh 3x3 (LevelKepentingan x LevelKeterlambatan)
                         SELECT
-                            raw.IdPel,
-                            raw.periode_val,
-                            raw.posisi_sr,
-                            raw.LevelKepentingan AS lvKepentingan,
-                            raw.total_amount,
-                            raw.unit_up,
-                            raw.unit_ap,
-                            raw.unit_upi,
+                            ket.IdPel,
+                            ket.periode_val,
+                            ket.posisi_sr,
+                            ket.lvKepentingan,
+                            ket.lvKeterlambatan,
+                            ket.total_amount,
+                            ket.unit_up,
+                            ket.unit_ap,
+                            ket.unit_upi,
                             CASE 
-                                WHEN raw.late_count <= 1 AND raw.lewat_bulan_count = 0 THEN 'RENDAH'
-                                WHEN raw.late_count <= 1 AND raw.lewat_bulan_count > 0 THEN 'MODERAT'
-                                WHEN raw.late_count >= 2 AND raw.lewat_bulan_count > 0 THEN 'TINGGI'
-                                ELSE 'MODERAT'
-                            END AS lvKeterlambatan
+                                WHEN ket.lvKepentingan = 'RENDAH'  AND ket.lvKeterlambatan = 'RENDAH'  THEN 1
+                                WHEN ket.lvKepentingan = 'RENDAH'  AND ket.lvKeterlambatan = 'MODERAT' THEN 2
+                                WHEN ket.lvKepentingan = 'RENDAH'  AND ket.lvKeterlambatan = 'TINGGI'  THEN 3
+                                WHEN ket.lvKepentingan = 'MODERAT' AND ket.lvKeterlambatan = 'RENDAH'  THEN 4
+                                WHEN ket.lvKepentingan = 'MODERAT' AND ket.lvKeterlambatan = 'MODERAT' THEN 5
+                                WHEN ket.lvKepentingan = 'MODERAT' AND ket.lvKeterlambatan = 'TINGGI'  THEN 6
+                                WHEN ket.lvKepentingan = 'TINGGI'  AND ket.lvKeterlambatan = 'RENDAH'  THEN 7
+                                WHEN ket.lvKepentingan = 'TINGGI'  AND ket.lvKeterlambatan = 'MODERAT' THEN 8
+                                WHEN ket.lvKepentingan = 'TINGGI'  AND ket.lvKeterlambatan = 'TINGGI'  THEN 9
+                                ELSE 0
+                            END AS kuadranKemungkinan
                         FROM (
-                            -- LEVEL A: agregasi mentah per pelanggan.
-                            -- LevelKepentingan diambil APA ADANYA dari kategorisasi_risiko
-                            -- (hasil input_kepentingan.php) -- TIDAK diturunkan dari PosisiSR.
+                            -- LEVEL B: LevelKeterlambatan dari counter mentah (sama seperti helper::hitungKeterlambatan)
                             SELECT
-                                p.IdPel,
-                                LEFT(MIN(p.ThBlRek), 4) AS periode_val,
-                                k_ext.PosisiSR AS posisi_sr,
-                                k_ext.LevelKepentingan AS LevelKepentingan,
-                                MAX(p.UnitUp)  AS unit_up,
-                                MAX(p.UnitAp)  AS unit_ap,
-                                MAX(p.UnitUpi) AS unit_upi,
-                                SUM(COALESCE(p.RpTag, 0) + COALESCE(p.RpBK, 0)) AS total_amount,
-                                SUM(CASE WHEN p.TglBayar IS NOT NULL AND DAY(p.TglBayar) > 20 THEN 1 ELSE 0 END) AS late_count,
-                                SUM(CASE WHEN p.TglBayar IS NULL OR DATE_FORMAT(p.TglBayar, '%Y%m') > p.ThBlRek THEN 1 ELSE 0 END) AS lewat_bulan_count
-                            FROM pelunasan_ap2t p
-                            INNER JOIN kategorisasi_risiko k_ext ON p.IdPel = k_ext.IdPel AND k_ext.Periode = :periode
-                            $where_clause
-                            GROUP BY p.IdPel, k_ext.PosisiSR, k_ext.LevelKepentingan
-                        ) raw
-                    ) ket
-                ) kd
-                ON DUPLICATE KEY UPDATE
-                    Periode            = VALUES(Periode),
-                    LevelKeterlambatan = VALUES(LevelKeterlambatan),
-                    LevelKepentingan   = VALUES(LevelKepentingan),
-                    LevelKemungkinan   = VALUES(LevelKemungkinan),
-                    LevelDampak        = VALUES(LevelDampak),
-                    KuadranKemungkinan = VALUES(KuadranKemungkinan),
-                    PosisiSR           = VALUES(PosisiSR),
-                    SkalaPrioritas     = VALUES(SkalaPrioritas),
-                    UnitUp             = VALUES(UnitUp),
-                    UnitAp             = VALUES(UnitAp),
-                    UnitUpi            = VALUES(UnitUpi)
-            ";
+                                raw.IdPel,
+                                raw.periode_val,
+                                raw.posisi_sr,
+                                raw.LevelKepentingan AS lvKepentingan,
+                                raw.total_amount,
+                                raw.unit_up,
+                                raw.unit_ap,
+                                raw.unit_upi,
+                                CASE 
+                                    WHEN raw.late_count <= 1 AND raw.lewat_bulan_count = 0 THEN 'RENDAH'
+                                    WHEN raw.late_count <= 1 AND raw.lewat_bulan_count > 0 THEN 'MODERAT'
+                                    WHEN raw.late_count >= 2 AND raw.lewat_bulan_count > 0 THEN 'TINGGI'
+                                    ELSE 'MODERAT'
+                                END AS lvKeterlambatan
+                            FROM (
+                                -- LEVEL A: agregasi mentah per pelanggan.
+                                -- LevelKepentingan diambil APA ADANYA dari kategorisasi_risiko
+                                -- (hasil input_kepentingan.php) -- TIDAK diturunkan dari PosisiSR.
+                                SELECT
+                                    p.IdPel,
+                                    LEFT(MIN(p.ThBlRek), 4) AS periode_val,
+                                    k_ext.PosisiSR AS posisi_sr,
+                                    k_ext.LevelKepentingan AS LevelKepentingan,
+                                    MAX(p.UnitUp)  AS unit_up,
+                                    MAX(p.UnitAp)  AS unit_ap,
+                                    MAX(p.UnitUpi) AS unit_upi,
+                                    SUM(COALESCE(p.RpTag, 0) + COALESCE(p.RpBK, 0)) AS total_amount,
+                                    SUM(CASE WHEN p.TglBayar IS NOT NULL AND DAY(p.TglBayar) > 20 THEN 1 ELSE 0 END) AS late_count,
+                                    SUM(CASE WHEN p.TglBayar IS NULL OR DATE_FORMAT(p.TglBayar, '%Y%m') > p.ThBlRek THEN 1 ELSE 0 END) AS lewat_bulan_count
+                                FROM pelunasan_ap2t p
+                                INNER JOIN kategorisasi_risiko k_ext ON p.IdPel = k_ext.IdPel AND k_ext.Periode = :periode
+                                $where_clause
+                                GROUP BY p.IdPel, k_ext.PosisiSR, k_ext.LevelKepentingan
+                            ) raw
+                        ) ket
+                    ) kd
+                    ON DUPLICATE KEY UPDATE
+                        Periode            = VALUES(Periode),
+                        LevelKeterlambatan = VALUES(LevelKeterlambatan),
+                        LevelKepentingan   = VALUES(LevelKepentingan),
+                        LevelKemungkinan   = VALUES(LevelKemungkinan),
+                        LevelDampak        = VALUES(LevelDampak),
+                        KuadranKemungkinan = VALUES(KuadranKemungkinan),
+                        PosisiSR           = VALUES(PosisiSR),
+                        SkalaPrioritas     = VALUES(SkalaPrioritas),
+                        UnitUp             = VALUES(UnitUp),
+                        UnitAp             = VALUES(UnitAp),
+                        UnitUpi            = VALUES(UnitUpi)
+                ";
 
-            $stmt_bulk = $conn->prepare($sql_bulk_upsert);
-            $stmt_bulk->execute($params);
-            $jumlah_diproses = $stmt_bulk->rowCount();
 
-            $conn->commit();
+                $params_upsert = array_merge($params_dasar, $prm_b, [':p10' => $p10, ':p70' => $p70]);
+
+                $dil_baru += pr_transaksi_batch($conn, function () use ($conn, $sql_dil, $params_dil, $sql_bulk_upsert, $params_upsert) {
+                    $st_dil = $conn->prepare($sql_dil);
+                    $st_dil->execute($params_dil);
+                    $baru = $st_dil->rowCount();
+
+                    $conn->prepare($sql_bulk_upsert)->execute($params_upsert);
+                    return $baru;
+                });
+                $batch_selesai++;
+            }
+
+            $jumlah_diproses = count($daftar_idpel);
             $target_label = $is_proses_semua ? "seluruh pelanggan" : "data terpilih";
-            $pesan_sukses = "Kalkulasi risiko Periode <strong>$periode_filter</strong> untuk <strong>$target_label</strong> di wilayah <strong>" . htmlspecialchars($scope_label) . "</strong> berhasil diproses ($jumlah_diproses baris). "
+            $pesan_sukses = "Kalkulasi risiko periode <strong>" . htmlspecialchars($rentang['label']) . "</strong> untuk <strong>$target_label</strong> di wilayah <strong>" . htmlspecialchars($scope_label) . "</strong> berhasil diproses ("
+                          . number_format($jumlah_diproses, 0, ',', '.') . " pelanggan, $batch_total batch). "
                           . ($dil_baru > 0 ? "<strong>$dil_baru</strong> pelanggan baru otomatis ditambahkan ke DIL (status AKTIF). " : "")
                           . "Data yang belum memiliki <strong>Posisi SR</strong> dan/atau <strong>Level Kepentingan</strong> (dari modul Input Kepentingan) otomatis dilewati.";
+        } catch (PrPesanException $e) {
+            $pesan_error = $e->getMessage();
         } catch (Exception $e) {
-            if ($conn->inTransaction()) $conn->rollBack();
             $pesan_error = "Gagal memproses data";
+            if ($batch_selesai > 0) {
+                $pesan_error .= ". $batch_selesai dari $batch_total batch sudah tersimpan; klik proses lagi untuk melanjutkan (hasil lama ditimpa, aman diulang).";
+            }
         }
     } else {
         $pesan_error = "Pilih minimal satu ID Pelanggan atau klik tombol 'Proses Semua Data'!";
@@ -467,7 +506,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
 $keyword      = isset($_GET['keyword']) ? trim($_GET['keyword']) : '';
 $status_filter= isset($_GET['status_filter']) ? trim($_GET['status_filter']) : 'semua';
 
-try {
+// Nilai awal (dipakai bila daftar belum ditampilkan atau query gagal)
+$list_preview = [];
+$total_rows   = 0;
+$total_dil = $total_sudah = $total_belum = 0;
+$total_siap_sr = $total_belum_sr = $total_siap_kepentingan = $total_belum_kepentingan = 0;
+$limit  = 25;
+$hal    = 1;
+$offset = 0;
+
+// Query berat (ringkasan + daftar) hanya dijalankan setelah tombol "Tampilkan" ditekan
+if ($tampil) try {
     // Kondisi wilayah untuk seluruh query baca (alias unit pelanggan = u; dil = d hanya untuk nama)
     // Wilayah difilter DI DALAM subquery pelunasan (memakai index unit), bukan GROUP BY seluruh tabel
     // lalu disaring. Placeholder wilayah hanya muncul sekali per query, jadi kondisi luar dibuat netral.
@@ -587,7 +636,6 @@ try {
     $total_rows   = 0;
     $total_dil = $total_sudah = $total_belum = 0;
     $total_belum_sr = $total_belum_kepentingan = 0;
-    $limit        = 25;
     $hal          = 1;
     $offset       = 0;
 }

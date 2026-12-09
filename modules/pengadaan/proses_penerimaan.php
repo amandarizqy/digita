@@ -1,12 +1,20 @@
 <?php
 session_start();
 require_once '../../config/database.php';
+require_once '../../functions/pengadaan_notif_helper.php';
+
 $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 $kode_hak = $_SESSION['KodeHak'] ?? '';
 $allowed_roles = ['TL.AP', 'TL.UP', 'SA.KP']; 
 if (!isset($_SESSION['NamaAkun']) || !in_array($kode_hak, $allowed_roles)) {
-    die("Akses Ditolak: Anda tidak memiliki otoritas.");
+    $_SESSION['swal_alert'] = [
+        'icon'  => 'error',
+        'title' => 'Akses ditolak',
+        'text'  => 'Anda tidak memiliki otoritas untuk memproses penerimaan barang.'
+    ];
+    header("Location: ../../index.php?page=pengadaan");
+    exit;
 }
 
 $action = $_GET['action'] ?? '';
@@ -36,25 +44,20 @@ try {
         $stmt_cek->execute([$no_form_kirim]);
         $tujuan = $stmt_cek->fetch(PDO::FETCH_ASSOC);
 
-        $target_ap = !empty($tujuan['KodeApTujuan']) ? $tujuan['KodeApTujuan'] : null;
-        $target_up = !empty($tujuan['KodeUpTujuan']) ? $tujuan['KodeUpTujuan'] : null;
+        $target_ap  = !empty($tujuan['KodeApTujuan']) ? $tujuan['KodeApTujuan'] : null;
+        $target_up  = !empty($tujuan['KodeUpTujuan']) ? $tujuan['KodeUpTujuan'] : null;
         $target_upi = !empty($tujuan['KodeUpiTujuan']) ? $tujuan['KodeUpiTujuan'] : $unit_upi;
 
-        $kode_unit = !empty($target_up) ? $target_up : (!empty($target_ap) ? $target_ap : $target_upi);
-
-        // 2. Generate Nomor Formulir Penerimaan otomatis (Format: KODEUNIT + URUTAN + YYYYMMDD + -F.C)
-        $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_penerimaan WHERE TglFormulir = ?");
-        $stmt_count->execute([$tgl_terima]);
-        $urutan = (int) $stmt_count->fetchColumn() + 1;
-        $no_penerimaan = $kode_unit . str_pad($urutan, 3, '0', STR_PAD_LEFT) . $tgl_format . '-F.C';
+        $kode_unit = !empty($target_up) ? str_pad($target_up, 5, '0', STR_PAD_RIGHT) : (!empty($target_ap) ? str_pad($target_ap, 5, '0', STR_PAD_RIGHT) : str_pad($target_upi, 5, '0', STR_PAD_RIGHT));
+        $no_penerimaan_awal = $kode_unit . '001' . $tgl_format . '-F.C';
 
         $conn->beginTransaction();
 
-        // 3. Insert Header Penerimaan
+        // 2. Insert Header Penerimaan (NoFormulir akan diset oleh trigger BEFORE INSERT di database)
         $stmt_form = $conn->prepare("INSERT INTO formulir_penerimaan (NoFormulir, TglFormulir, NoFormKirim, NamaAkun, UnitUp, UnitAp, UnitUpi, StatusData) 
                                      VALUES (?, ?, ?, ?, ?, ?, ?, 'AKTIF')");
         $stmt_form->execute([
-            $no_penerimaan,
+            $no_penerimaan_awal,
             $tgl_terima,
             $no_form_kirim,
             $nama_akun,
@@ -63,13 +66,17 @@ try {
             $target_upi
         ]);
 
-        // 4. Insert Detail Penerimaan & Update Lokasi Master Barang
-        $qc_states = $_POST['qc'] ?? [];
+        // Ambil NoFormulir aktual hasil trigger berdasarkan NoFormKirim
+        $stmt_actual = $conn->prepare("SELECT NoFormulir FROM formulir_penerimaan WHERE NoFormKirim = ? ORDER BY WaktuData DESC LIMIT 1");
+        $stmt_actual->execute([$no_form_kirim]);
+        $no_penerimaan = $stmt_actual->fetchColumn() ?: $no_penerimaan_awal;
+
+        // 3. Insert Detail Penerimaan & Update Lokasi Master Barang
+        $qc_states    = $_POST['qc'] ?? [];
         $cacat_states = $_POST['cacat'] ?? [];
 
         $stmt_detil = $conn->prepare("INSERT INTO formulir_penerimaan_detil (NoFormulir, NoRef, StikerQC, CacatFisik) VALUES (?, ?, ?, ?)");
         
-        // Update lokasi master barang ke unit penerima dengan mempertahankan AP induk jika tujuan berupa UP
         $stmt_update_barang = $conn->prepare("
             UPDATE master_barang b 
             SET 
@@ -83,7 +90,7 @@ try {
             $no_ref = trim($no_ref);
             if (empty($no_ref)) continue;
 
-            $qc_final = $qc_states[$no_ref] ?? 'ADA';
+            $qc_final    = $qc_states[$no_ref] ?? 'ADA';
             $cacat_final = $cacat_states[$no_ref] ?? 'TIDAK';
 
             $stmt_detil->execute([
@@ -93,7 +100,6 @@ try {
                 $cacat_final
             ]);
 
-            // Eksekusi update dengan mendeteksi AP induk dari master_up jika target_ap kosong
             $stmt_update_barang->execute([
                 ':target_ap'  => $target_ap,
                 ':target_up'  => $target_up,
@@ -103,12 +109,30 @@ try {
         }
 
         $conn->commit();
-        header("Location: ../../index.php?page=pengadaan&menu=penerimaan&view=daftar&status=sukses");
+
+        // Kirim 2 email laporan penerimaan barang beserta PDF ke pembuat formulir pengiriman
+        $notif = kirimNotifPenerimaanBarang($conn, $no_penerimaan);
+        $info_notif = $notif['status']
+            ? " {$notif['message']}"
+            : " (Catatan notifikasi email: {$notif['message']})";
+
+        $_SESSION['swal_alert'] = [
+            'icon'  => $notif['status'] ? 'success' : 'warning',
+            'title' => 'Barang Diterima',
+            'text'  => "Berita acara penerimaan ($no_penerimaan) berhasil disimpan dan stok unit diperbarui." . $info_notif
+        ];
+        header("Location: ../../index.php?page=pengadaan&menu=penerimaan&view=daftar");
         exit;
     }
 
-} catch (Exception $e) {
+} catch (\Throwable $e) {
     if (isset($conn) && $conn->inTransaction()) { $conn->rollBack(); }
-    die("<script>alert('Gagal SQL: " . addslashes($e->getMessage()) . "'); window.history.back();</script>");
+    $_SESSION['swal_alert'] = [
+        'icon'  => 'error',
+        'title' => 'Gagal Memproses Penerimaan',
+        'text'  => $e->getMessage()
+    ];
+    header("Location: ../../index.php?page=pengadaan&menu=penerimaan&view=daftar");
+    exit;
 }
 ?>

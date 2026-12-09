@@ -5,11 +5,20 @@
 //   $tiket_putus, $tiket_nyala, $out_by, $in_by, $last9, $ada_status, $status_sms, $pesan_sms, $pesan_error
 
 $par = $f['par_unit'] ?? [];
+
+// Ubah teks StatusRelay apa pun menjadi 'ON', 'OFF', atau null (tidak dikenali)
+$relay_norm = function ($v) {
+    if ($v === null || trim((string) $v) === '') return null;
+    $t = strtoupper(trim((string) $v));
+    if ($t === 'ON'  || str_contains($t, 'MENYALA') || str_contains($t, 'NYALA')) return 'ON';
+    if ($t === 'OFF' || str_contains($t, 'PADAM')   || str_contains($t, 'MATI'))  return 'OFF';
+    return null;
+};
 $url_sb = fn(array $ubah = []) => pg_url('monitor_status_barang', array_merge($par,
     ['pasang' => $pasang, 'status' => $status, 'relay' => $relay, 'proses' => $proses, 'keyword' => $keyword, 'limit' => $limit == 25 ? '' : $limit], $ubah));
 
 echo pg_header([
-    'title'    => 'Monitoring Status Barang',
+    'title'    => 'Monitoring Status S41',
     'subtitle' => 'Terpasang atau belum, aktif atau nonaktif, tiket yang berjalan, dan pesan yang sedang dikirim. Wilayah: ' . ($f['label'] ?? $u['label']) . '.',
     'action'   => 'monitor_status_barang',
 ]);
@@ -122,8 +131,12 @@ if (!empty($pesan_sms)) echo pg_alert('warning', $pesan_sms);
                     </td>
                     <td class="text-center"><span class="badge bg-<?= $aktif ? 'success' : 'secondary' ?> bg-opacity-10 text-<?= $aktif ? 'success' : 'secondary' ?> border border-<?= $aktif ? 'success' : 'secondary' ?> border-opacity-50"><?= $aktif ? 'AKTIF' : 'NONAKTIF' ?></span></td>
                     <td class="text-center">
-                        <?php if ($r['StatusRelay'] === null): ?><span class="text-muted">-</span>
-                        <?php else: $on = $r['StatusRelay'] === 'ON'; ?><span class="badge bg-<?= $on ? 'success' : 'danger' ?>"><?= pg_e($r['StatusRelay']) ?></span><?php endif; ?>
+                        <?php $rn = $relay_norm($r['StatusRelay']); ?>
+                        <?php if ($r['StatusRelay'] === null || trim((string) $r['StatusRelay']) === ''): ?>
+                            <span class="text-muted">-</span>
+                        <?php else: $wr = $rn === 'ON' ? 'success' : ($rn === 'OFF' ? 'danger' : 'secondary'); ?>
+                            <span class="badge bg-<?= $wr ?> text-wrap" style="max-width:190px;line-height:1.3"><?= pg_e($r['StatusRelay']) ?></span>
+                        <?php endif; ?>
                     </td>
                     <td>
                         <?php if (!$tp && !$tn): ?><span class="text-muted">-</span><?php endif; ?>

@@ -4,19 +4,17 @@ $no_formulir_valid = $_GET['no_form'] ?? ($formulir['NoFormulir'] ?? '');
 $session_akun = $_SESSION['NamaAkun'] ?? '';
 $db_akun = trim($formulir['NamaAkun'] ?? '');
 $is_creator = ($db_akun === $session_akun) || (($_SESSION['KodeHak'] ?? '') === 'SA.KP');
+
+$flash_error = $_SESSION['flash_error'] ?? null;
+if ($flash_error) {
+    unset($_SESSION['flash_error']);
+}
 ?>
 
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h1 class="h3 mb-0 text-gray-800"><i class="bi bi-box-seam me-2"></i>Keranjang Pengiriman: <?= htmlspecialchars($no_formulir_valid) ?></h1>
     <a href="index.php?page=pengadaan&menu=pengiriman&view=daftar" class="btn btn-secondary btn-sm"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
-
-<?php if (isset($_SESSION['flash_error'])): ?>
-    <div class="alert alert-danger alert-dismissible fade show" role="alert">
-        <?= $_SESSION['flash_error']; unset($_SESSION['flash_error']); ?>
-        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-    </div>
-<?php endif; ?>
 
 <!-- Informasi Header -->
 <div class="alert alert-info shadow-sm mb-4">
@@ -191,6 +189,16 @@ $is_creator = ($db_akun === $session_akun) || (($_SESSION['KodeHak'] ?? '') === 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script>
 document.addEventListener("DOMContentLoaded", function() {
+    var flashErr = <?= json_encode($flash_error); ?>;
+    if (flashErr && window.Swal) {
+        Swal.fire({
+            icon: 'error',
+            title: 'Perhatian',
+            text: flashErr,
+            confirmButtonColor: '#0d6efd'
+        });
+    }
+
     if (typeof jQuery !== 'undefined' && $.fn.select2) {
         $('.select2-noref').select2({
             theme: 'bootstrap-5',

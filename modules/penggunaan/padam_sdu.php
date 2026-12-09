@@ -11,7 +11,9 @@ $view     = 'vw_tiket_putus_sdu_padam';             // view data padam
 $pk       = 'TiketPutusSdu';                // kunci tiket pada view & tabel
 $monitor  = 'monitor_sdu';                  // halaman tujuan tombol di sudut kanan atas
 $boleh_monitor = true;                      // GANTI: samakan dengan pengecekan hak akses tombol Monitoring di halaman lain (mis. isi_pulsa); true = tombol tampil untuk semua akun
-$per_hal  = 50;                             // baris per halaman
+$opsi_per = [10, 25, 50, 100];              // pilihan jumlah baris per halaman
+$per_hal  = (int) ($_GET['per'] ?? 10);     // default 10
+if (!in_array($per_hal, $opsi_per, true)) $per_hal = 10;
 $urut     = 'v.WaktuTiket DESC, v.`' . $pk . '` DESC';   // terbaru dahulu
 
 // Kolom yang ditampilkan: [label, [kemungkinan nama kolom di view (tanpa membedakan huruf besar/kecil)], tipe]

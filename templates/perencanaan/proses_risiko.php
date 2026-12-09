@@ -1,28 +1,29 @@
 <?php
 // templates/perencanaan/proses_risiko.php  -  Klasifikasi Level Risiko
 // Variabel dari modules/perencanaan/proses_risiko.php
-// Tambahan: $unitUpi, $nama_upi, $sel_ap, $sel_up, $opsi_ap, $opsi_up (kode => SingkatanNama), $ap_terkunci, $up_terkunci, $scope_label
+// Tambahan: $rentang (dari/sampai/tahun/label), $tampil (daftar baru dimuat setelah tombol Tampilkan), $unitUpi, $nama_upi, $sel_ap, $sel_up, $opsi_ap, $opsi_up (kode => SingkatanNama), $ap_terkunci, $up_terkunci, $scope_label
 
 // Parameter wilayah ikut terbawa di semua URL (filter, paginasi, reset)
-$url_daftar = function (array $ubah = []) use ($status_filter, $keyword, $sel_ap, $sel_up) {
+$url_daftar = function (array $ubah = []) use ($status_filter, $keyword, $sel_ap, $sel_up, $tampil) {
     return pr_url('proses_risiko', array_merge([
         'status_filter' => $status_filter === 'semua' ? '' : $status_filter,
         'keyword'       => $keyword,
         'unit_ap'       => $sel_ap,
         'unit_up'       => $sel_up,
+        'tampil'        => $tampil ? 1 : '',
     ], $ubah));
 };
 
 $siap_proses = ($sel_ap !== '' && !empty($unitUpi));
 
-$msg_semua = 'Kalkulasi ulang SELURUH data Periode ' . $periode_filter . ' di wilayah ' . $scope_label
+$msg_semua = 'Kalkulasi ulang SELURUH data periode ' . $rentang['label'] . ' di wilayah ' . $scope_label
            . ' sekaligus? Data tanpa Posisi SR / Level Kepentingan otomatis dilewati.';
 
 echo pr_header([
     'title'    => 'Klasifikasi Level Risiko',
     'subtitle' => 'Hitung kuadran, level kemungkinan, level dampak, dan Skala Prioritas 1-9 untuk setiap pelanggan.',
     'action'   => 'proses_risiko',
-    'periode'  => true,
+    'rentang'  => true,
     'buttons'  => [[
         'label' => 'Proses Semua Data', 'icon' => 'bi-lightning-charge-fill',
         'attrs' => 'type="submit" form="formRisiko" name="proses_semua" value="1"'
@@ -74,6 +75,9 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
             </div>
 
             <div class="col-12 col-lg-3 d-flex align-items-center gap-2">
+                <button type="submit" name="tampil" value="1" class="btn btn-primary btn-sm px-3">
+                    <i class="bi bi-table me-1"></i> Tampilkan
+                </button>
                 <a href="<?= pr_e(pr_url('proses_risiko')) ?>" class="btn btn-outline-secondary btn-sm px-3">
                     <i class="bi bi-x-circle me-1"></i> Reset Wilayah
                 </a>
@@ -83,7 +87,7 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
         <div class="small mt-3 <?= $siap_proses ? 'text-muted' : 'text-warning-emphasis' ?>">
             <i class="bi <?= $siap_proses ? 'bi-geo-alt-fill' : 'bi-exclamation-triangle' ?> me-1"></i>
             <?php if ($siap_proses): ?>
-                Wilayah aktif: <strong><?= pr_e($scope_label) ?></strong>. Kalkulasi hanya memproses pelanggan di wilayah ini.
+                Wilayah aktif: <strong><?= pr_e($scope_label) ?></strong> · Periode tagihan: <strong><?= pr_e($rentang['label']) ?></strong>. Kalkulasi hanya memproses pelanggan di wilayah &amp; rentang ini.
             <?php else: ?>
                 Pilih <strong>Unit AP</strong> (lalu <strong>Unit UP</strong>) untuk mengaktifkan tombol proses. Tanpa pilihan AP, tabel menampilkan seluruh UPI Anda.
             <?php endif; ?>
@@ -92,12 +96,13 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
 </div>
 
 <!-- KARTU METRIK KPI -->
+<?php $belum_muat = 'Klik Tampilkan untuk memuat'; ?>
 <div class="row g-3 mb-4">
-    <?= pr_kpi('Pelanggan DIL', pr_n($total_dil), 'Populasi pelanggan di wilayah terpilih', 'bi-people', 'primary') ?>
-    <?= pr_kpi('Terklasifikasi', pr_n($total_sudah) . ' <span class="fs-6 fw-semibold text-muted">/ ' . pr_n($total_dil) . '</span>',
-               pr_pct($total_sudah, $total_dil) . '% memiliki Skala Prioritas', 'bi-shield-check', 'success', true) ?>
-    <?= pr_kpi('Belum Ada Posisi SR', pr_n($total_belum_sr), 'Isi lewat <a href="' . pr_e(pr_url('input_survey')) . '" class="text-decoration-none">Survey SR</a>', 'bi-ui-checks', 'secondary') ?>
-    <?= pr_kpi('Belum Ada Kepentingan', pr_n($total_belum_kepentingan), 'Isi lewat <a href="' . pr_e(pr_url('input_kepentingan')) . '" class="text-decoration-none">Tingkat Kepentingan</a>', 'bi-flag', 'warning') ?>
+    <?= pr_kpi('Pelanggan DIL', $tampil ? pr_n($total_dil) : '—', $tampil ? 'Populasi pelanggan di wilayah terpilih' : $belum_muat, 'bi-people', 'primary') ?>
+    <?= pr_kpi('Terklasifikasi', $tampil ? pr_n($total_sudah) . ' <span class="fs-6 fw-semibold text-muted">/ ' . pr_n($total_dil) . '</span>' : '—',
+               $tampil ? pr_pct($total_sudah, $total_dil) . '% memiliki Skala Prioritas' : $belum_muat, 'bi-shield-check', 'success', true) ?>
+    <?= pr_kpi('Belum Ada Posisi SR', $tampil ? pr_n($total_belum_sr) : '—', 'Isi lewat <a href="' . pr_e(pr_url('input_survey')) . '" class="text-decoration-none">Survey SR</a>', 'bi-ui-checks', 'secondary') ?>
+    <?= pr_kpi('Belum Ada Kepentingan', $tampil ? pr_n($total_belum_kepentingan) : '—', 'Isi lewat <a href="' . pr_e(pr_url('input_kepentingan')) . '" class="text-decoration-none">Tingkat Kepentingan</a>', 'bi-flag', 'warning') ?>
 </div>
 
 <!-- ATURAN KLASIFIKASI (dilipat agar tabel tetap di atas lipatan layar) -->
@@ -135,7 +140,7 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
                 <div class="col-md-6 col-xl-3">
                     <div class="p-3 rounded-3 border h-100">
                         <h6 class="fw-bold text-primary mb-2"><i class="bi bi-2-circle me-1"></i> Level Dampak</h6>
-                        <p class="small text-muted mb-2">Total tagihan Periode <?= pr_e($periode_filter) ?> dibandingkan seluruh populasi.</p>
+                        <p class="small text-muted mb-2">Total tagihan periode <?= pr_e($rentang['label']) ?> dibandingkan seluruh populasi.</p>
                         <ul class="small mb-0 ps-3">
                             <li>&le; Persentil 10: Sangat rendah</li>
                             <li>P10 s/d P70: Moderat</li>
@@ -156,14 +161,30 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
 </div>
 
 <?= pr_pills('STATUS:', [
-    ['Semua',                 $url_daftar(['status_filter' => '', 'hal' => '']),                   $status_filter === 'semua',             null],
-    ['Belum Ada Posisi SR',   $url_daftar(['status_filter' => 'belum_sr', 'hal' => '']),           $status_filter === 'belum_sr',          $total_belum_sr],
-    ['Belum Ada Kepentingan', $url_daftar(['status_filter' => 'belum_kepentingan', 'hal' => '']),  $status_filter === 'belum_kepentingan', $total_belum_kepentingan],
-    ['Belum Diproses',        $url_daftar(['status_filter' => 'belum', 'hal' => '']),              $status_filter === 'belum',             $total_belum],
-    ['Sudah Diproses',        $url_daftar(['status_filter' => 'sudah', 'hal' => '']),              $status_filter === 'sudah',             $total_sudah],
+    ['Semua',                 $url_daftar(['status_filter' => '', 'hal' => '', 'tampil' => 1]),                   $tampil && $status_filter === 'semua',             null],
+    ['Belum Ada Posisi SR',   $url_daftar(['status_filter' => 'belum_sr', 'hal' => '', 'tampil' => 1]),           $status_filter === 'belum_sr',          $tampil ? $total_belum_sr : null],
+    ['Belum Ada Kepentingan', $url_daftar(['status_filter' => 'belum_kepentingan', 'hal' => '', 'tampil' => 1]),  $status_filter === 'belum_kepentingan', $tampil ? $total_belum_kepentingan : null],
+    ['Belum Diproses',        $url_daftar(['status_filter' => 'belum', 'hal' => '', 'tampil' => 1]),              $status_filter === 'belum',             $tampil ? $total_belum : null],
+    ['Sudah Diproses',        $url_daftar(['status_filter' => 'sudah', 'hal' => '', 'tampil' => 1]),              $status_filter === 'sudah',             $tampil ? $total_sudah : null],
 ]) ?>
 
-<!-- TABEL KLASIFIKASI -->
+<!-- TABEL KLASIFIKASI (dimuat hanya setelah tombol Tampilkan) -->
+<?php if (!$tampil): ?>
+<form method="POST" action="<?= pr_e($url_daftar()) ?>" id="formRisiko">
+    <input type="hidden" name="unit_ap" value="<?= pr_e($sel_ap) ?>">
+    <input type="hidden" name="unit_up" value="<?= pr_e($sel_up) ?>">
+</form>
+<div class="card border-0 shadow-sm rounded-4 bg-white">
+    <div class="card-body text-center py-5">
+        <i class="bi bi-table fs-1 d-block mb-2 text-secondary"></i>
+        <p class="fw-semibold text-dark mb-1">Daftar pelanggan belum dimuat</p>
+        <p class="text-muted small mb-3">Agar halaman cepat terbuka, daftar &amp; ringkasan baru dimuat saat Anda menekan tombol di bawah. Tombol <strong>Proses Semua Data</strong> tetap dapat dipakai tanpa memuat daftar.</p>
+        <a href="<?= pr_e($url_daftar(['tampil' => 1, 'hal' => ''])) ?>" class="btn btn-primary btn-sm px-4 shadow-sm rounded-2">
+            <i class="bi bi-table me-1"></i> Tampilkan Daftar Pelanggan
+        </a>
+    </div>
+</div>
+<?php else: ?>
 <div class="card border-0 shadow-sm rounded-4 bg-white">
     <div class="card-header bg-white py-3 px-4 border-bottom d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-2">
         <div class="d-flex align-items-center gap-2">
@@ -171,7 +192,7 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
         </div>
         <div class="d-flex flex-wrap align-items-center gap-2">
             <form method="GET" action="" class="input-group input-group-sm" style="max-width:260px;">
-                <?= pr_hidden('proses_risiko', ['status_filter' => $status_filter === 'semua' ? '' : $status_filter, 'unit_ap' => $sel_ap, 'unit_up' => $sel_up]) ?>
+                <?= pr_hidden('proses_risiko', ['status_filter' => $status_filter === 'semua' ? '' : $status_filter, 'unit_ap' => $sel_ap, 'unit_up' => $sel_up, 'tampil' => 1]) ?>
                 <span class="input-group-text bg-light border-end-0"><i class="bi bi-search text-muted"></i></span>
                 <input type="text" name="keyword" class="form-control bg-light border-start-0" value="<?= pr_e($keyword) ?>" placeholder="Cari IDPel / nama pelanggan...">
             </form>
@@ -184,7 +205,7 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
         </div>
     </div>
 
-    <form method="POST" action="<?= pr_e(pr_url('proses_risiko')) ?>" id="formRisiko">
+    <form method="POST" action="<?= pr_e($url_daftar()) ?>" id="formRisiko">
         <input type="hidden" name="unit_ap" value="<?= pr_e($sel_ap) ?>">
         <input type="hidden" name="unit_up" value="<?= pr_e($sel_up) ?>">
         <div class="card-body p-0">
@@ -237,7 +258,7 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
                                 <?php if (!$belum_diproses): ?>
                                     <a href="<?= pr_e($url_daftar(['action_crud' => 'hapus', 'idpel' => $row['Idpel'], 'hal' => $hal])) ?>"
                                        class="btn btn-outline-danger btn-sm py-1 px-2" title="Reset hasil klasifikasi"
-                                       data-konfirmasi="<?= pr_e('Reset hasil klasifikasi Periode ' . $periode_filter . ' untuk IDPel ' . $row['Idpel'] . '?') ?>" data-judul="Reset hasil klasifikasi?" data-ya="Ya, Reset" data-bahaya="1">
+                                       data-konfirmasi="<?= pr_e('Reset hasil klasifikasi tahun ' . $periode_filter . ' untuk IDPel ' . $row['Idpel'] . '?') ?>" data-judul="Reset hasil klasifikasi?" data-ya="Ya, Reset" data-bahaya="1">
                                         <i class="bi bi-arrow-counterclockwise"></i>
                                     </a>
                                 <?php else: ?>
@@ -254,12 +275,13 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
 
     <?= pr_footer_tabel($hal, $limit, $total_rows, fn($h) => $url_daftar(['hal' => $h])) ?>
 </div>
+<?php endif; ?>
 
 <!-- MODAL UBAH POSISI SR -->
 <div class="modal fade" id="modalEditSR" tabindex="-1" aria-labelledby="judulModalSR" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border-0 shadow rounded-4">
-            <form method="POST" action="<?= pr_e(pr_url('proses_risiko')) ?>">
+            <form method="POST" action="<?= pr_e($url_daftar()) ?>">
                 <input type="hidden" name="action_type" value="update_sr">
                 <input type="hidden" name="idpel_target" id="modal_idpel_target">
                 <input type="hidden" name="unit_ap" value="<?= pr_e($sel_ap) ?>">

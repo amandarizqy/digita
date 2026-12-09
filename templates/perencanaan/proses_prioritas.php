@@ -1,7 +1,8 @@
 <?php
 // templates/perencanaan/proses_prioritas.php  -  Skala Prioritas (pemeringkatan)
 // Variabel dari modules/perencanaan/proses_prioritas.php
-// Tambahan: $nama_upi, $nama_ap, $nama_up, $up_terkunci, $sel_up, $opsi_up (kode => SingkatanNama), $scope_label, $wilayah_valid
+// Tambahan: $rentang (dari/sampai/tahun/label), $nama_upi, $nama_ap, $nama_up, $ap_terkunci, $up_terkunci, $sel_ap, $sel_up,
+//           $opsi_ap, $opsi_up (kode => SingkatanNama), $scope_label, $wilayah_valid, $siap_proses
 
 $jml_terklasifikasi = array_sum(array_column($kartu_skala, 'jumlah'));
 $cacah_status = ['sudah' => 0, 'usang' => 0, 'belum' => 0, 'kosong' => 0];
@@ -12,14 +13,15 @@ $skala_terisi = 9 - $cacah_status['kosong'];
 
 echo pr_header([
     'title'    => 'Skala Prioritas',
-    'subtitle' => 'Peringkatkan pelanggan di dalam satu skala (1-9) berdasarkan nominal tagihan, frekuensi telat, dan tunggakan.',
+    'subtitle' => 'Peringkatkan pelanggan dalam skala 1-9 berdasarkan nominal tagihan, frekuensi telat, dan tunggakan.',
     'action'   => 'proses_prioritas',
-    'periode'  => true,
+    'rentang'  => true,
     'buttons'  => [['label' => 'Lihat Hasil Prioritas', 'icon' => 'bi-list-ol', 'href' => pr_url('hasil_prioritas', ['skala' => $skala_dipilih > 0 ? $skala_dipilih : ''])]],
 ]);
 
 if (!empty($pesan_sukses)) echo pr_alert('success', $pesan_sukses);
 if (!empty($pesan_error))  echo pr_alert('danger', $pesan_error);
+if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
 if ($tabel_belum_ada && empty($pesan_error)) {
     echo pr_alert('warning', 'Tabel <code>hasil_prioritas</code> belum dibuat. Jalankan file <code>hasil_prioritas.sql</code> sekali di database sebelum memproses.');
 }
@@ -30,34 +32,52 @@ if ($tabel_belum_ada && empty($pesan_error)) {
     <div class="card-body px-4 py-3">
         <form method="GET" action="" id="formUnit" class="row g-3 align-items-end">
             <?= pr_hidden('proses_prioritas', ['skala' => $skala_dipilih > 0 ? $skala_dipilih : '']) ?>
-            <div class="col-12 col-md-4">
-                <label class="form-label fw-bold small text-uppercase text-secondary mb-1" style="letter-spacing:.5px;"><i class="bi bi-diagram-3 me-1"></i> Unit UPI</label>
+
+            <div class="col-12 col-lg-3">
+                <label class="form-label fw-bold small text-uppercase text-secondary mb-1" style="letter-spacing:.5px;">
+                    <i class="bi bi-diagram-3 me-1"></i> Unit UPI
+                </label>
                 <input type="text" class="form-control form-control-sm bg-light" value="<?= pr_e($nama_upi ?: '-') ?>" readonly>
             </div>
-            <div class="col-12 col-md-4">
-                <label class="form-label fw-bold small text-uppercase text-secondary mb-1" style="letter-spacing:.5px;"><i class="bi bi-building me-1"></i> Unit AP</label>
-                <input type="text" class="form-control form-control-sm bg-light" value="<?= pr_e($nama_ap ?: '-') ?>" readonly>
+
+            <div class="col-12 col-md-6 col-lg-3">
+                <label class="form-label fw-bold small text-uppercase text-secondary mb-1" for="selUnitAp" style="letter-spacing:.5px;">
+                    <i class="bi bi-building me-1"></i> Unit AP
+                </label>
+                <select name="unit_ap" id="selUnitAp" class="form-select form-select-sm" <?= ($ap_terkunci || empty($opsi_ap)) ? 'disabled' : '' ?>>
+                    <option value="">— Pilih Unit AP —</option>
+                    <?php foreach ($opsi_ap as $kode_ap => $nama_ap_opt): ?>
+                        <option value="<?= pr_e((string) $kode_ap) ?>" <?= (string) $kode_ap === (string) $sel_ap ? 'selected' : '' ?>><?= pr_e($nama_ap_opt) ?></option>
+                    <?php endforeach; ?>
+                </select>
             </div>
-            <div class="col-12 col-md-4">
-                <label class="form-label fw-bold small text-uppercase text-secondary mb-1" for="selUnitUp" style="letter-spacing:.5px;"><i class="bi bi-geo-alt me-1"></i> Unit UP</label>
-                <?php if ($up_terkunci): ?>
-                    <input type="text" class="form-control form-control-sm bg-light" value="<?= pr_e($nama_up ?: '-') ?>" readonly>
-                <?php else: ?>
-                    <select name="unit_up" id="selUnitUp" class="form-select form-select-sm" <?= $wilayah_valid ? '' : 'disabled' ?>>
-                        <option value="">— Semua UP di AP ini —</option>
-                        <?php foreach ($opsi_up as $kode_up => $nama_up_opt): ?>
-                            <option value="<?= pr_e((string) $kode_up) ?>" <?= (string) $kode_up === (string) $sel_up ? 'selected' : '' ?>><?= pr_e($nama_up_opt) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                <?php endif; ?>
+
+            <div class="col-12 col-md-6 col-lg-3">
+                <label class="form-label fw-bold small text-uppercase text-secondary mb-1" for="selUnitUp" style="letter-spacing:.5px;">
+                    <i class="bi bi-geo-alt me-1"></i> Unit UP
+                </label>
+                <select name="unit_up" id="selUnitUp" class="form-select form-select-sm" <?= ($sel_ap === '' || $up_terkunci) ? 'disabled' : '' ?>>
+                    <option value=""><?= $sel_ap === '' ? '— Pilih AP dahulu —' : '— Semua UP di AP ini —' ?></option>
+                    <?php foreach ($opsi_up as $kode_up => $nama_up_opt): ?>
+                        <option value="<?= pr_e((string) $kode_up) ?>" <?= (string) $kode_up === (string) $sel_up ? 'selected' : '' ?>><?= pr_e($nama_up_opt) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div class="col-12 col-lg-3 d-flex align-items-center gap-2">
+                <a href="<?= pr_e(pr_url('proses_prioritas', ['skala' => $skala_dipilih > 0 ? $skala_dipilih : ''])) ?>" class="btn btn-outline-secondary btn-sm px-3">
+                    <i class="bi bi-x-circle me-1"></i> Reset Wilayah
+                </a>
             </div>
         </form>
-        <div class="small mt-3 <?= $wilayah_valid ? 'text-muted' : 'text-warning-emphasis' ?>">
-            <i class="bi <?= $wilayah_valid ? 'bi-geo-alt-fill' : 'bi-exclamation-triangle' ?> me-1"></i>
-            <?php if ($wilayah_valid): ?>
-                Wilayah aktif: <strong><?= pr_e($scope_label) ?></strong>. Pemeringkatan hanya mencakup pelanggan di wilayah ini, jadi peringkat bersifat <strong>per wilayah</strong>.
+        <div class="small mt-3 <?= $siap_proses ? 'text-muted' : 'text-warning-emphasis' ?>">
+            <i class="bi <?= $siap_proses ? 'bi-geo-alt-fill' : 'bi-exclamation-triangle' ?> me-1"></i>
+            <?php if (!$wilayah_valid): ?>
+                Akun Anda belum memiliki Unit UPI, sehingga data tidak dapat ditampilkan atau diproses.
+            <?php elseif ($siap_proses): ?>
+                Wilayah aktif: <strong><?= pr_e($scope_label) ?></strong> · Periode tagihan: <strong><?= pr_e($rentang['label']) ?></strong>. Pemeringkatan hanya mencakup pelanggan di wilayah ini, jadi peringkat bersifat <strong>per wilayah</strong>.
             <?php else: ?>
-                Akun Anda belum memiliki Unit AP / Unit UP.
+                Pilih <strong>Unit AP</strong> (lalu <strong>Unit UP</strong>) untuk mengaktifkan tombol proses. Tanpa pilihan AP, kartu di bawah menampilkan seluruh UPI Anda.
             <?php endif; ?>
         </div>
     </div>
@@ -89,7 +109,7 @@ if ($tabel_belum_ada && empty($pesan_error)) {
                 </div>
                 <div class="col-md-4">
                     <div class="p-3 rounded-3 border h-100">
-                        <h6 class="fw-bold text-primary mb-2"><i class="bi bi-2-circle me-1"></i> Tiga Indikator (Tagihan <?= pr_e($periode_filter) ?>)</h6>
+                        <h6 class="fw-bold text-primary mb-2"><i class="bi bi-2-circle me-1"></i> Tiga Indikator (Tagihan <?= pr_e($rentang['label']) ?>)</h6>
                         <ul class="small text-muted mb-0 ps-3">
                             <li><strong>Nominal tagihan</strong> (RpTag + RpBK)</li>
                             <li><strong>Frekuensi telat</strong> (bayar setelah tanggal 20)</li>
@@ -109,6 +129,7 @@ if ($tabel_belum_ada && empty($pesan_error)) {
 </div>
 
 <form method="POST" action="<?= pr_e(pr_url('proses_prioritas')) ?>" id="formPrioritas">
+    <input type="hidden" name="unit_ap" value="<?= pr_e($sel_ap) ?>">
     <input type="hidden" name="unit_up" value="<?= pr_e($sel_up) ?>">
 
     <!-- LANGKAH 1 -->
@@ -181,7 +202,7 @@ if ($tabel_belum_ada && empty($pesan_error)) {
         </div>
         <div class="card-footer bg-white border-top py-3 px-4 d-flex flex-wrap justify-content-between align-items-center gap-2">
             <span class="text-muted small"><i class="bi bi-arrow-repeat me-1"></i> Memproses ulang sebuah skala akan mengganti peringkat lama untuk skala tersebut di wilayah terpilih.</span>
-            <button type="submit" name="proses_prioritas" value="1" class="btn btn-primary btn-sm px-4 shadow-sm rounded-2" id="btnProses" <?= $wilayah_valid ? '' : 'disabled' ?>>
+            <button type="submit" name="proses_prioritas" value="1" class="btn btn-primary btn-sm px-4 shadow-sm rounded-2" id="btnProses" <?= $siap_proses ? '' : 'disabled title="Pilih Unit AP terlebih dahulu"' ?>>
                 <i class="bi bi-lightning-charge-fill me-1"></i> Proses Pemeringkatan
             </button>
         </div>
@@ -254,9 +275,19 @@ document.addEventListener('DOMContentLoaded', function () {
     tampilBobot();
     hitungTotal();
 
-    // Pilih UP -> muat ulang agar kartu skala & status mengikuti wilayah
+    // Pemilih wilayah: ganti AP -> reset UP lalu muat ulang; ganti UP -> muat ulang (kartu skala & status mengikuti wilayah)
+    var formUnit = document.getElementById('formUnit');
+    var selAp = document.getElementById('selUnitAp');
     var selUp = document.getElementById('selUnitUp');
-    if (selUp) selUp.addEventListener('change', function () { document.getElementById('formUnit').submit(); });
+    if (formUnit && selAp && !selAp.disabled) {
+        selAp.addEventListener('change', function () {
+            if (selUp) selUp.value = '';
+            formUnit.submit();
+        });
+    }
+    if (formUnit && selUp && !selUp.disabled) {
+        selUp.addEventListener('change', function () { formUnit.submit(); });
+    }
 
     // ---- Konfirmasi SweetAlert2 (gaya sama dengan dialog "Nonaktifkan data?") ----
     var scopeLabel = <?= json_encode(pr_e($scope_label)) ?>;

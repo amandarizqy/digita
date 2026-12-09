@@ -4,35 +4,16 @@ require_once __DIR__ . '/../../config/database.php';
 $kode_hak = $_SESSION['KodeHak'] ?? '';
 $allowed_roles = ['MB.UI', 'AM.UI', 'AM.AP', 'ML.UP', 'TL.AP', 'TL.UP', 'SF.UI', 'SF.AP', 'SF.UP', 'SA.KP']; 
 
-// Jika hak akses tidak terdaftar sama sekali
 if (!in_array($kode_hak, $allowed_roles)) {
-    echo "
-    <!DOCTYPE html>
-    <html lang='id'>
-    <head>
-        <meta charset='UTF-8'>
-        <script src='https://cdn.jsdelivr.net/npm/sweetalert2@11'></script>
-    </head>
-    <body class='bg-light'>
-        <script>
-            Swal.fire({
-                icon: 'error',
-                title: 'Akses ditolak',
-                text: 'Anda tidak memiliki wewenang untuk membuka menu ini.',
-                confirmButtonText: 'OK',
-                confirmButtonColor: '#0d6efd',
-                allowOutsideClick: false
-            }).then(() => {
-                window.history.back();
-            });
-        </script>
-    </body>
-    </html>
-    ";
+    $_SESSION['swal_alert'] = [
+        'icon'  => 'error',
+        'title' => 'Akses ditolak',
+        'text'  => 'Anda tidak memiliki wewenang untuk membuka menu ini.'
+    ];
+    header("Location: index.php");
     exit;
 }
 
-// OTOMATIS REDIRECT BERDASARKAN ROLE JIKA USER KLIK MENU PENGADAAN TANPA PARAMETER
 if (!isset($_GET['menu'])) {
     if (in_array($kode_hak, ['TL.AP', 'TL.UP'])) {
         header("Location: index.php?page=pengadaan&menu=penerimaan&view=daftar");
@@ -49,12 +30,10 @@ if (!isset($_GET['menu'])) {
     }
 }
 
-// Tangkap parameter dari URL
 $menu = $_GET['menu'] ?? 'monitoring'; 
 $sub  = $_GET['sub'] ?? ($menu === 'monitoring' ? 'aset' : $menu);
 $view = $_GET['view'] ?? 'daftar'; 
 
-// PENGAMANAN UTAMA: Izinkan AM.AP mengakses menu pengiriman, cegah akses ilegal ke pembelian
 if (in_array($menu, ['pembelian']) && !in_array($kode_hak, ['AM.UI', 'SA.KP'])) {
     header("Location: index.php?page=pengadaan&menu=pengiriman&view=daftar");
     exit;
@@ -73,18 +52,14 @@ if ($menu === 'kartu' && !in_array($kode_hak, ['TL.AP', 'TL.UP', 'SA.KP'])) {
 $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $page_title = "Pengadaan & Stok - Digitas";
 
-// Jika menu Kartu
 if ($menu === 'kartu') {
     $sub = $_GET['sub'] ?? 'aktivasi';
     require_once __DIR__ . '/kartu.php';
 } 
-// Jika menu Monitoring
 elseif ($menu === 'monitoring') {
     $sub = $_GET['sub'] ?? 'aset';
     require_once __DIR__ . '/monitoring.php';
 }
-
-// Jika masuk ke ekosistem Barang (Pembelian / Pengiriman / Penerimaan)
 elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
     
     // --- 1. PEMBELIAN ---
@@ -95,50 +70,63 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
         }
 
         if ($view === 'daftar') {
-            $keyword = '%' . trim($_GET['q'] ?? '') . '%';
+            $keyword  = '%' . trim($_GET['q'] ?? '') . '%';
+            $unit_upi = $_SESSION['UnitUpi'] ?? '';
             
-            // --- PENGATURAN PAGING ---
             $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 10;
             if (!in_array($limit, [5, 10, 20, 30])) { $limit = 10; }
             $page = isset($_GET['p']) ? (int)$_GET['p'] : 1;
             if ($page < 1) { $page = 1; }
             $offset = ($page - 1) * $limit;
 
-            // Hitung Total Data Pembelian
-            $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_pembelian f WHERE f.NoFormulir LIKE :keyword");
+            $filter_beli = "f.NoFormulir LIKE :keyword";
+            if ($kode_hak !== 'SA.KP' && !empty($unit_upi)) {
+                $filter_beli .= " AND f.KodeUpi = :upi";
+            }
+
+            $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_pembelian f WHERE $filter_beli");
             $stmt_count->bindValue(':keyword', $keyword, PDO::PARAM_STR);
+            if ($kode_hak !== 'SA.KP' && !empty($unit_upi)) {
+                $stmt_count->bindValue(':upi', $unit_upi, PDO::PARAM_STR);
+            }
             $stmt_count->execute();
             $total_data = (int) $stmt_count->fetchColumn();
             $total_pages = ceil($total_data / $limit);
             if ($total_pages < 1) { $total_pages = 1; }
             if ($page > $total_pages) { $page = $total_pages; $offset = ($page - 1) * $limit; }
 
-            // Query Data dengan LIMIT & OFFSET
             $query = "SELECT 
                         f.NoFormulir, f.TglBeli, f.StatusData, f.WaktuData,
                         (SELECT COALESCE(SUM(HargaBeli), 0) FROM formulir_pembelian_detil d WHERE d.NoFormulir = f.NoFormulir) as TotalBiaya, 
                         (SELECT COUNT(NoRef) FROM formulir_pembelian_detil d WHERE d.NoFormulir = f.NoFormulir) as TotalItem 
                     FROM formulir_pembelian f 
-                    WHERE f.NoFormulir LIKE :keyword
+                    WHERE $filter_beli
                     ORDER BY f.WaktuData DESC
                     LIMIT :limit OFFSET :offset";
             try {
                 $stmt = $conn->prepare($query); 
                 $stmt->bindValue(':keyword', $keyword, PDO::PARAM_STR);
+                if ($kode_hak !== 'SA.KP' && !empty($unit_upi)) {
+                    $stmt->bindValue(':upi', $unit_upi, PDO::PARAM_STR);
+                }
                 $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
                 $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
                 $stmt->execute();
                 $list_pembelian = $stmt->fetchAll(PDO::FETCH_ASSOC); 
                 
-                // Simpan data paging untuk view
                 $paging = [
-                    'total_data' => $total_data,
-                    'total_pages' => $total_pages,
+                    'total_data'   => $total_data,
+                    'total_pages'  => $total_pages,
                     'current_page' => $page,
-                    'limit' => $limit
+                    'limit'        => $limit
                 ];
             } catch (PDOException $e) {
-                die("<script>alert('Gagal: " . addslashes($e->getMessage()) . "');</script>");
+                $list_pembelian = [];
+                $_SESSION['swal_alert'] = [
+                    'icon'  => 'error',
+                    'title' => 'Gagal Memuat Data',
+                    'text'  => $e->getMessage()
+                ];
             }
         } elseif ($view === 'baru') {
             header("Location: modules/pengadaan/proses_pembelian.php?action=create_draft");
@@ -163,7 +151,9 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
         }
 
         if ($view === 'daftar') {
-            $keyword = '%' . trim($_GET['q'] ?? '') . '%';
+            $keyword  = '%' . trim($_GET['q'] ?? '') . '%';
+            $unit_upi = $_SESSION['UnitUpi'] ?? '';
+            $unit_ap  = $_SESSION['UnitAp'] ?? '';
             
             $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 10;
             if (!in_array($limit, [5, 10, 20, 30])) { $limit = 10; }
@@ -171,40 +161,61 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
             if ($page < 1) { $page = 1; }
             $offset = ($page - 1) * $limit;
 
-            $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_pengiriman f WHERE f.NoFormKirim LIKE :keyword");
+            $filter_kirim = "f.NoFormKirim LIKE :keyword";
+            if ($kode_hak === 'AM.AP') {
+                $filter_kirim .= " AND f.UnitAp = :unit_ap";
+            } elseif ($kode_hak === 'AM.UI' && !empty($unit_upi)) {
+                $filter_kirim .= " AND f.UnitUpi = :unit_upi";
+            }
+
+            $stmt_count = $conn->prepare("SELECT COUNT(*) FROM formulir_pengiriman f WHERE $filter_kirim");
             $stmt_count->bindValue(':keyword', $keyword, PDO::PARAM_STR);
+            if ($kode_hak === 'AM.AP') {
+                $stmt_count->bindValue(':unit_ap', $unit_ap, PDO::PARAM_STR);
+            } elseif ($kode_hak === 'AM.UI' && !empty($unit_upi)) {
+                $stmt_count->bindValue(':unit_upi', $unit_upi, PDO::PARAM_STR);
+            }
             $stmt_count->execute();
             $total_data = (int) $stmt_count->fetchColumn();
             $total_pages = ceil($total_data / $limit);
             if ($total_pages < 1) { $total_pages = 1; }
             if ($page > $total_pages) { $page = $total_pages; $offset = ($page - 1) * $limit; }
 
-            // Status dicek secara relasional: Jika ada di formulir_penerimaan, maka 'DITERIMA', jika belum 'DIKIRIM'
             $query = "SELECT 
                         f.NoFormKirim as NoFormulir, f.TglFormulir, f.NamaAkun, f.StatusData, f.WaktuData,
                         CASE WHEN p.NoFormKirim IS NOT NULL THEN 'DITERIMA' ELSE 'DIKIRIM' END as StatusPengiriman,
                         (SELECT COUNT(NoRef) FROM formulir_pengiriman_detil d WHERE d.NoFormKirim = f.NoFormKirim) as TotalItem 
                     FROM formulir_pengiriman f 
                     LEFT JOIN formulir_penerimaan p ON f.NoFormKirim = p.NoFormKirim
-                    WHERE f.NoFormKirim LIKE :keyword
+                    WHERE $filter_kirim
                     ORDER BY f.WaktuData DESC
                     LIMIT :limit OFFSET :offset";
             try {
                 $stmt = $conn->prepare($query); 
                 $stmt->bindValue(':keyword', $keyword, PDO::PARAM_STR);
+                if ($kode_hak === 'AM.AP') {
+                    $stmt->bindValue(':unit_ap', $unit_ap, PDO::PARAM_STR);
+                } elseif ($kode_hak === 'AM.UI' && !empty($unit_upi)) {
+                    $stmt->bindValue(':unit_upi', $unit_upi, PDO::PARAM_STR);
+                }
                 $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
                 $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
                 $stmt->execute();
                 $list_pengiriman = $stmt->fetchAll(PDO::FETCH_ASSOC); 
                 
                 $paging = [
-                    'total_data' => $total_data,
-                    'total_pages' => $total_pages,
+                    'total_data'   => $total_data,
+                    'total_pages'  => $total_pages,
                     'current_page' => $page,
-                    'limit' => $limit
+                    'limit'        => $limit
                 ];
             } catch (PDOException $e) {
-                die("<script>alert('Gagal: " . addslashes($e->getMessage()) . "');</script>");
+                $list_pengiriman = [];
+                $_SESSION['swal_alert'] = [
+                    'icon'  => 'error',
+                    'title' => 'Gagal Memuat Data',
+                    'text'  => $e->getMessage()
+                ];
             }
         } elseif ($view === 'baru') {
             $user_upi = $_SESSION['UnitUpi'] ?? '56';
@@ -239,16 +250,26 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
                                     WHERE f.NoFormKirim = :no_form");
             $stmt->execute([':no_form' => $no_pengiriman]);
             $formulir = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if ($formulir && $kode_hak === 'AM.AP' && ($formulir['UnitAp'] ?? '') !== ($_SESSION['UnitAp'] ?? '')) {
+                $_SESSION['swal_alert'] = [
+                    'icon'  => 'error',
+                    'title' => 'Akses ditolak',
+                    'text'  => 'Anda tidak memiliki wewenang untuk melihat detail pengiriman unit lain.'
+                ];
+                header("Location: index.php?page=pengadaan&menu=pengiriman&view=daftar");
+                exit;
+            }
             
             if (!$formulir) {
                 $formulir = [
-                    'NoFormulir' => $no_pengiriman,
-                    'TglFormulir' => date('Y-m-d'),
-                    'StatusData' => 'TIDAK',
+                    'NoFormulir'    => $no_pengiriman,
+                    'TglFormulir'   => date('Y-m-d'),
+                    'StatusData'    => 'TIDAK',
                     'NamaAP_Tujuan' => '-',
                     'NamaUP_Tujuan' => '-',
                     'KodeUpiTujuan' => '-',
-                    'NamaAkun' => ''
+                    'NamaAkun'      => ''
                 ];
             }
 
@@ -266,13 +287,11 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
             $stmt_items->execute([':no_form' => $no_pengiriman]);
             $items = $stmt_items->fetchAll(PDO::FETCH_ASSOC);
 
-            // --- AMBIL STOK BERDASARKAN LEVEL USER (UPI vs AP) ---
             $user_upi = $_SESSION['UnitUpi'] ?? '56';
             $user_ap  = $_SESSION['UnitAp'] ?? '';
             $is_ap_role = ($kode_hak === 'AM.AP');
 
             if ($is_ap_role) {
-                // Jika login sebagai AM.AP: Ambil barang di UnitAp miliknya, dan UnitUp-nya harus kosong (belum turun ke UP)
                 $stmt_stok = $conn->prepare("
                     SELECT b.NoRef 
                     FROM master_barang b
@@ -288,7 +307,6 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
                 ");
                 $stmt_stok->execute([':ap' => $user_ap]);
             } else {
-                // Jika login sebagai AM.UI (Default): Ambil barang di tingkat UPI (UnitAp & UnitUp kosong)
                 $stmt_stok = $conn->prepare("
                     SELECT b.NoRef 
                     FROM master_barang b
@@ -345,10 +363,18 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
 
             $query = "SELECT 
                         f.NoFormKirim as NoFormulir, f.TglFormulir, f.NamaAkun, f.WaktuData,
+                        COALESCE(up_asal.NamaUnit, ap_asal.NamaUnit, upi_asal.NamaUnit, f.UnitUp, f.UnitAp, f.UnitUpi, '-') AS NamaUnitAsal,
+                        COALESCE(up_tuj.NamaUnit, ap_tuj.NamaUnit, upi_tuj.NamaUnit, f.KodeUpTujuan, f.KodeApTujuan, f.KodeUpiTujuan, '-') AS NamaUnitTujuan,
                         CASE WHEN p.NoFormKirim IS NOT NULL THEN 'DITERIMA' ELSE 'DIKIRIM' END as StatusPengiriman,
                         p.TglFormulir as TglTerima,
                         (SELECT COUNT(NoRef) FROM formulir_pengiriman_detil d WHERE d.NoFormKirim = f.NoFormKirim) as TotalItem 
                       FROM formulir_pengiriman f 
+                      LEFT JOIN master_up up_asal ON f.UnitUp = up_asal.UnitUp
+                      LEFT JOIN master_ap ap_asal ON f.UnitAp = ap_asal.UnitAp
+                      LEFT JOIN master_upi upi_asal ON f.UnitUpi = upi_asal.UnitUpi
+                      LEFT JOIN master_up up_tuj ON f.KodeUpTujuan = up_tuj.UnitUp
+                      LEFT JOIN master_ap ap_tuj ON f.KodeApTujuan = ap_tuj.UnitAp
+                      LEFT JOIN master_upi upi_tuj ON f.KodeUpiTujuan = upi_tuj.UnitUpi
                       LEFT JOIN formulir_penerimaan p ON f.NoFormKirim = p.NoFormKirim
                       WHERE f.StatusData = 'AKTIF' AND $filter_query
                       ORDER BY (CASE WHEN p.NoFormKirim IS NULL THEN 1 ELSE 2 END), f.WaktuData DESC
@@ -363,24 +389,49 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
                 $list_inbound = $stmt->fetchAll(PDO::FETCH_ASSOC); 
                 
                 $paging = [
-                    'total_data' => $total_data,
-                    'total_pages' => $total_pages,
+                    'total_data'   => $total_data,
+                    'total_pages'  => $total_pages,
                     'current_page' => $page,
-                    'limit' => $limit
+                    'limit'        => $limit
                 ];
             } catch (PDOException $e) {
-                die("<script>alert('Gagal: " . addslashes($e->getMessage()) . "');</script>");
+                $list_inbound = [];
+                $_SESSION['swal_alert'] = [
+                    'icon'  => 'error',
+                    'title' => 'Gagal Memuat Data',
+                    'text'  => $e->getMessage()
+                ];
             }
         } elseif ($view === 'detail' && isset($_GET['no_form'])) {
             $no_pengiriman = $_GET['no_form'];
             
-            $stmt = $conn->prepare("SELECT f.*, f.NoFormKirim as NoFormulir, u.NamaUnit as NamaUP, a.NamaUnit as NamaAP 
+            $stmt = $conn->prepare("SELECT f.*, f.NoFormKirim as NoFormulir, 
+                                    u.NamaUnit as NamaUP, a.NamaUnit as NamaAP,
+                                    CASE WHEN p.NoFormKirim IS NOT NULL THEN 'DITERIMA' ELSE 'DIKIRIM' END as StatusPengiriman
                                     FROM formulir_pengiriman f 
                                     LEFT JOIN master_up u ON f.UnitUp = u.UnitUp
                                     LEFT JOIN master_ap a ON f.UnitAp = a.UnitAp 
+                                    LEFT JOIN formulir_penerimaan p ON f.NoFormKirim = p.NoFormKirim
                                     WHERE f.NoFormKirim = :no_form");
             $stmt->execute([':no_form' => $no_pengiriman]);
             $formulir = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            $akses_valid = true;
+            if ($formulir && $kode_hak === 'TL.UP' && ($formulir['KodeUpTujuan'] ?? '') !== ($_SESSION['UnitUp'] ?? '')) {
+                $akses_valid = false;
+            } elseif ($formulir && $kode_hak === 'TL.AP' && (($formulir['KodeApTujuan'] ?? '') !== ($_SESSION['UnitAp'] ?? '') || !empty($formulir['KodeUpTujuan']))) {
+                $akses_valid = false;
+            }
+
+            if (!$akses_valid) {
+                $_SESSION['swal_alert'] = [
+                    'icon'  => 'error',
+                    'title' => 'Akses ditolak',
+                    'text'  => 'Formulir pengiriman ini bukan ditujukan untuk unit kerja Anda.'
+                ];
+                header("Location: index.php?page=pengadaan&menu=penerimaan&view=daftar");
+                exit;
+            }
             
             $stmt_items = $conn->prepare("SELECT * FROM formulir_pengiriman_detil WHERE NoFormKirim = :no_form");
             $stmt_items->execute([':no_form' => $no_pengiriman]);
@@ -389,6 +440,5 @@ elseif (in_array($menu, ['barang', 'pembelian', 'pengiriman', 'penerimaan'])) {
     }
 }
 
-// Panggil template wrapper utama
 require_once __DIR__ . '/../../templates/pengadaan/index.php'; 
 ?>

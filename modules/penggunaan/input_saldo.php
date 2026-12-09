@@ -16,7 +16,7 @@ $chunk         = 500;
 
 // Sumber aset barang untuk pencarian IdPel = VIEW (bukan tabel master_barang). Ganti nama view sesuai di database.
 // View ini membawa kolom: NoRef, SimIdBarang, ImeiModem, StatusRelay, IdPel, UnitUp, UnitAp, UnitUpi, SimIdModem, NomorBarang, NomorModem.
-$sumber_barang = 'vw_terpasang';
+$sumber_barang = 'vw_terpasang_s41';
 if (!preg_match('/^\w+$/', $sumber_barang)) throw new RuntimeException('Nama view aset barang tidak valid.');
 
 $nama_akun = (string) ($_SESSION['NamaAkun'] ?? '');

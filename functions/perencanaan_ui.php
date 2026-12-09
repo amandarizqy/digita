@@ -23,6 +23,10 @@ function pr_url(string $action = '', array $params = []): string
     }
     $q['periode'] = $params['periode'] ?? pr_periode();   // pilihan periode ikut ke semua link
     unset($params['periode']);
+    $rt = pr_rentang();                                   // rentang bulan ikut ke semua link
+    $q['dari']   = $params['dari']   ?? $rt['dari'];
+    $q['sampai'] = $params['sampai'] ?? $rt['sampai'];
+    unset($params['dari'], $params['sampai']);
     foreach ($params as $k => $v) {
         if ($v === null || $v === '') {
             continue;
@@ -37,7 +41,9 @@ function pr_hidden(string $action, array $extra = []): string
 {
     $html = '<input type="hidden" name="page" value="perencanaan">'
           . '<input type="hidden" name="action" value="' . pr_e($action) . '">'
-          . '<input type="hidden" name="periode" value="' . pr_e(pr_periode()) . '">';
+          . '<input type="hidden" name="periode" value="' . pr_e(pr_periode()) . '">'
+          . '<input type="hidden" name="dari" value="' . pr_e(pr_rentang()['dari']) . '">'
+          . '<input type="hidden" name="sampai" value="' . pr_e(pr_rentang()['sampai']) . '">';
     foreach ($extra as $k => $v) {
         if ($v === null || $v === '') {
             continue;
@@ -57,6 +63,107 @@ function pr_scalar(PDO $conn, string $sql, array $params = [], $default = 0)
         return $v === false || $v === null ? $default : $v;
     } catch (PDOException $e) {
         return $default;
+    }
+}
+
+/** Exception yang pesannya aman ditampilkan ke pengguna (validasi / data kosong). */
+class PrPesanException extends Exception {}
+
+/** Normalisasi bulan ke 'YYYYMM'. Menerima '202601' atau '2026-01' (input type=month). null bila tidak sah. */
+function pr_bulan_sah($v): ?string
+{
+    $v = preg_replace('/\D/', '', (string) ($v ?? ''));
+    if (!preg_match('/^(\d{4})(0[1-9]|1[0-2])$/', $v, $m)) return null;
+    return ($m[1] >= 1901 && $m[1] <= 2155) ? $v : null;
+}
+
+/** 'YYYYMM' -> 'Jan 2026'. */
+function pr_bulan_label(string $ym): string
+{
+    $nama = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    return ($nama[(int) substr($ym, 4, 2)] ?? '') . ' ' . substr($ym, 0, 4);
+}
+
+/**
+ * Rentang periode tagihan (YYYYMM s/d YYYYMM) untuk halaman proses.
+ * Urutan: ?dari= & ?sampai= -> ?periode=YYYY (=> Jan-Des tahun itu) -> pilihan terakhir di session
+ *         -> DEFAULT: Januari s/d Desember tahun berjalan.
+ * Kunci hasil: dari, sampai, tahun (tahun 'dari'), satu_tahun (bool), label, pesan (isi bila rentang tidak sah untuk diproses).
+ * Rentang terbalik ditukar otomatis. kategorisasi_risiko.Periode bertipe YEAR, jadi pemrosesan
+ * hanya boleh untuk rentang di dalam satu tahun yang sama.
+ */
+function pr_rentang(): array
+{
+    static $r = null;
+    if ($r !== null) return $r;
+
+    $dari   = pr_bulan_sah($_GET['dari']   ?? null);
+    $sampai = pr_bulan_sah($_GET['sampai'] ?? null);
+
+    if ($dari === null && $sampai === null) {
+        $thn = $_GET['periode'] ?? null;
+        $ses = $_SESSION['pr_rentang'] ?? null;
+        if (is_string($thn) && preg_match('/^\d{4}$/', $thn) && $thn >= 1901 && $thn <= 2155) {
+            $dari = $thn . '01'; $sampai = $thn . '12';
+        } elseif (is_array($ses)) {
+            $dari = pr_bulan_sah($ses[0] ?? null); $sampai = pr_bulan_sah($ses[1] ?? null);
+        }
+        if ($dari === null || $sampai === null) { $dari = date('Y') . '01'; $sampai = date('Y') . '12'; }
+    }
+    $dari   = $dari   ?? $sampai;
+    $sampai = $sampai ?? $dari;
+    if ($dari > $sampai) { [$dari, $sampai] = [$sampai, $dari]; }
+
+    $tahun     = substr($dari, 0, 4);
+    $satu      = substr($sampai, 0, 4) === $tahun;
+    $_SESSION['pr_rentang'] = [$dari, $sampai];
+
+    return $r = [
+        'dari' => $dari, 'sampai' => $sampai, 'tahun' => $tahun, 'satu_tahun' => $satu,
+        'label' => $dari === $sampai ? pr_bulan_label($dari) : pr_bulan_label($dari) . ' s/d ' . pr_bulan_label($sampai),
+        'pesan' => $satu ? '' : 'Rentang periode harus berada dalam <strong>satu tahun yang sama</strong> '
+                              . '(Kepentingan, Survey SR, dan hasil klasifikasi disimpan per tahun). Ubah rentang lalu klik Terapkan.',
+    ];
+}
+
+/** Pemilih rentang periode (dari bulan s/d bulan) untuk header halaman proses. */
+function pr_rentang_pilih(string $action): string
+{
+    $r = pr_rentang();
+    $h = '<form method="GET" action="" class="d-flex align-items-center flex-wrap gap-2 me-1">'
+       . '<input type="hidden" name="page" value="perencanaan"><input type="hidden" name="action" value="' . pr_e($action) . '">';
+    foreach (['unit_ap', 'unit_up', 'skala'] as $k) {          // pilihan wilayah / skala ikut terbawa
+        $v = $_GET[$k] ?? '';
+        if (is_string($v) && $v !== '') $h .= '<input type="hidden" name="' . $k . '" value="' . pr_e($v) . '">';
+    }
+    $in = fn($nama, $val, $lbl) => '<input type="month" name="' . $nama . '" value="' . pr_e(substr($val, 0, 4) . '-' . substr($val, 4, 2))
+        . '" min="1901-01" max="2155-12" required class="form-control form-control-sm bg-white fw-semibold" style="width:auto;" aria-label="' . $lbl . '">';
+    return $h . '<span class="text-secondary fw-bold text-uppercase pr-label">Periode</span>'
+        . $in('dari', $r['dari'], 'Dari bulan') . '<span class="text-muted small">s/d</span>' . $in('sampai', $r['sampai'], 'Sampai bulan')
+        . '<button type="submit" class="btn btn-outline-primary btn-sm px-3">Terapkan</button></form>';
+}
+
+/**
+ * Jalankan $fn di dalam SATU transaksi pendek (BEGIN ... COMMIT) untuk satu batch penulisan.
+ * - READ COMMITTED (hanya untuk transaksi ini) supaya INSERT..SELECT tidak menahan kunci baca/gap di tabel sumber.
+ * - Deadlock / lock wait timeout (MySQL 1213 / 1205) diulang sampai $maks kali; error lain dilempar ulang.
+ * Mengembalikan nilai balik $fn.
+ */
+function pr_transaksi_batch(PDO $conn, callable $fn, int $maks = 3)
+{
+    for ($coba = 1; ; $coba++) {
+        try {
+            try { $conn->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); } catch (Throwable $e) { /* abaikan bila tidak didukung */ }
+            $conn->beginTransaction();
+            $hasil = $fn();
+            $conn->commit();
+            return $hasil;
+        } catch (Throwable $e) {
+            if ($conn->inTransaction()) $conn->rollBack();
+            $kode = $e instanceof PDOException ? (int) ($e->errorInfo[1] ?? 0) : 0;
+            if ($coba < $maks && in_array($kode, [1205, 1213], true)) { usleep(200000 * $coba); continue; }
+            throw $e;
+        }
     }
 }
 
@@ -88,6 +195,10 @@ function pr_periode(): string
 {
     static $p = null;
     if ($p !== null) return $p;
+    if (($d = pr_bulan_sah($_GET['dari'] ?? null)) !== null) {   // halaman proses (rentang): tahun = tahun bulan awal
+        $_SESSION['pr_periode'] = $p = substr($d, 0, 4);
+        return $p;
+    }
     $sah = fn($v) => is_string($v) && preg_match('/^\d{4}$/', $v) && $v >= 1901 && $v <= 2155;
 
     $data = pr_periode_data();
@@ -232,7 +343,9 @@ function pr_header(array $o, bool $tampil_pill = true): string
         $h .= '<p class="text-muted small mb-0">' . pr_e($o['subtitle']) . '</p>';
     }
     $h .= '</div><div class="d-flex flex-wrap gap-2 align-items-center">';
-    if (!empty($o['periode'])) {
+    if (!empty($o['rentang'])) {
+        $h .= pr_rentang_pilih($action);
+    } elseif (!empty($o['periode'])) {
         $h .= pr_periode_pilih($action);
     }
     foreach (($o['buttons'] ?? []) as $b) {
