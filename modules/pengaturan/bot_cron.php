@@ -15,12 +15,20 @@
  *   php bot_cron.php                  -> sama dengan "jalan"
  *   php bot_cron.php jalan            -> TERUS-MENERUS: siapkan folder, unggah file yang ada, tidur, ulangi (tidak pernah selesai sendiri)
  *   php bot_cron.php jalan --tiap=30  -> idem, jeda antar putaran 30 detik (bawaan 30)
+ *   php bot_cron.php jalan --paralel=4 -> maksimal 4 bot diproses BERBARENGAN (bawaan 4). Tiap bot = satu proses PHP sendiri,
+ *                                         jadi TUL, PELUNASAN, dst. diunggah bersamaan, bukan antre. File dalam SATU bot tetap berurutan.
+ *   php bot_cron.php jalan --istirahat=12:00-13:00
+ *                                      -> jam istirahat: selama jendela ini tidak ada file baru yang dimulai (file yang sedang
+ *                                         diproses diselesaikan dulu), lalu otomatis jalan lagi. Boleh beberapa jendela dipisah
+ *                                         koma: --istirahat=12:00-13:00,18:00-18:30
  *   php bot_cron.php sekali           -> satu putaran saja lalu selesai (perilaku "jalan" yang lama)
  *   php bot_cron.php berhenti         -> minta loop "jalan" berhenti (membuat file STOP), lalu menunggu sampai benar-benar berhenti
  *   php bot_cron.php berhenti --tunggu=300  -> idem, menunggu maksimal 300 detik (bawaan 120; 0 = tidak menunggu)
  *   php bot_cron.php kering           -> hanya tampilkan file yang akan diunggah (tanpa membuat folder / mengunggah)
  *   php bot_cron.php siapkan          -> hanya membuat folder untuk semua bot (aktif maupun tidak)
  *   php bot_cron.php jalan --bot=3    -> batasi pada satu bot (IdBot)
+ *
+ * Kunci: mode "jalan" memegang satu kunci utama; tiap bot punya kunci sendiri (satu bot tidak pernah diproses dua proses sekaligus).
  *
  * Menghentikan mode terus-menerus dengan rapi: buat file kosong <BOT_ROOT>/log/STOP (dihapus otomatis setelah terbaca).
  *
@@ -43,6 +51,8 @@ const BC_STABIL_DETIK = 60;   // file harus tidak berubah selama ini sebelum dip
 const BC_JEDA_BAWAAN  = 30;   // detik antar putaran pada mode terus-menerus
 const BC_MAKS_MEMORI  = 400 * 1048576;   // keluar (dan dijalankan ulang penjadwal) bila pemakaian memori melewati ini
 const BC_TUNGGU_BERHENTI = 120;   // detik: lama perintah "berhenti" menunggu loop benar-benar selesai
+const BC_MAKS_PARALEL = 4;    // jumlah bot maksimal yang diproses bersamaan (proses PHP anak)
+const BC_SEGARKAN_BOT = 15;   // detik: seberapa sering daftar bot AKTIF dibaca ulang dari database pada mode terus-menerus
 const BC_MAKS_TUNDA   = 3;    // berhenti memproses satu bot setelah sekian gangguan sementara beruntun
 
 // ============================================================ log
@@ -272,6 +282,15 @@ function bc_ambil_bot(PDO $conn, bool $hanya_aktif, ?int $id_bot): array
     return $st->fetchAll(PDO::FETCH_ASSOC);
 }
 
+/** Kunci per bot. Kembalikan handle bila berhasil, false bila bot itu sedang diproses proses lain, null bila berkas kunci tak bisa dibuat. */
+function bc_kunci_bot(int $id_bot)
+{
+    $h = @fopen(sys_get_temp_dir() . '/digita_bot_' . $id_bot . '.lock', 'c');
+    if (!$h) return null;
+    if (!flock($h, LOCK_EX | LOCK_NB)) { fclose($h); return false; }
+    return $h;
+}
+
 function bc_jalan(PDO $conn, string $root, bool $kering, ?int $id_bot, int $stabil): int
 {
     $bots = bc_ambil_bot($conn, true, $id_bot);
@@ -279,10 +298,14 @@ function bc_jalan(PDO $conn, string $root, bool $kering, ?int $id_bot, int $stab
 
     $kembali = 0;
     foreach ($bots as $bot) {
+        $kunci_bot = $kering ? null : bc_kunci_bot((int) $bot['IdBot']);
+        if ($kunci_bot === false) { bc_log('INFO', "[Bot #{$bot['IdBot']}] Masih diproses proses lain, dilewati."); continue; }
         try {
             $r = bc_proses_bot($conn, $bot, $root, $kering, $stabil);
         } catch (Throwable $e) {
             $r = ['status' => 'GAGAL', 'pesan' => 'Kesalahan tak terduga: ' . $e->getMessage()];
+        } finally {
+            if (is_resource($kunci_bot)) { flock($kunci_bot, LOCK_UN); fclose($kunci_bot); }
         }
         if ($r['status'] === 'GAGAL') { bc_log('ERROR', "[Bot #{$bot['IdBot']}] {$r['pesan']}"); $kembali = 1; }
     }
@@ -345,24 +368,111 @@ function bc_berhenti(string $root, int $tunggu): int
     return 1;
 }
 
-/** Mode terus-menerus: putaran -> tidur -> putaran ... sampai ada file STOP, koneksi DB putus, atau memori membengkak. */
-function bc_loop(PDO $conn, string $root, ?int $id_bot, int $jeda): int
+// ============================================================ jam istirahat
+/** "12:00-13:00,18:00-18:30" -> [[menit_mulai, menit_selesai], ...]. Jendela yang melewati tengah malam (22:00-02:00) juga boleh. */
+function bc_baca_istirahat(string $teks): array
+{
+    $hasil = [];
+    foreach (explode(',', $teks) as $bagian) {
+        if (!preg_match('/^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/', $bagian, $m)) throw new InvalidArgumentException("Format jam istirahat salah: '$bagian' (contoh: 12:00-13:00)");
+        [$a, $b] = [(int) $m[1] * 60 + (int) $m[2], (int) $m[3] * 60 + (int) $m[4]];
+        if ($m[1] > 23 || $m[3] > 23 || $m[2] > 59 || $m[4] > 59 || $a === $b) throw new InvalidArgumentException("Jam istirahat tidak valid: '$bagian'");
+        $hasil[] = [$a, $b];
+    }
+    return $hasil;
+}
+
+/** Apakah sekarang termasuk salah satu jendela istirahat. */
+function bc_dalam_istirahat(array $jendela): bool
+{
+    $n = (int) date('G') * 60 + (int) date('i');
+    foreach ($jendela as [$a, $b]) {
+        if ($a < $b ? ($n >= $a && $n < $b) : ($n >= $a || $n < $b)) return true;
+    }
+    return false;
+}
+
+// ============================================================ proses anak (satu bot = satu proses)
+/** Jalankan "php bot_cron.php sekali --bot=ID" sebagai proses terpisah. Kembalikan resource proses, atau null bila gagal. */
+function bc_mulai_anak(int $id_bot)
+{
+    $null = DIRECTORY_SEPARATOR === '\\' ? 'NUL' : '/dev/null';   // log sudah ditulis anak ke bot_cron.log
+    $spek = [0 => ['file', $null, 'r'], 1 => ['file', $null, 'a'], 2 => ['file', $null, 'a']];
+    $cmd  = [PHP_BINARY];
+    if (($ini = php_ini_loaded_file()) !== false) array_push($cmd, '-c', $ini);   // anak memakai php.ini yang sama
+    array_push($cmd, __FILE__, 'sekali', "--bot=$id_bot");
+    $proc = @proc_open($cmd, $spek, $pipes, null, null, ['bypass_shell' => true]);
+    return is_resource($proc) ? $proc : null;
+}
+
+/**
+ * Mode terus-menerus, PARALEL: tiap bot AKTIF dijalankan di proses anaknya sendiri, jadi bot yang lambat (mis. PELUNASAN besar)
+ * tidak membuat bot lain (mis. TUL) menunggu. Setiap bot punya jadwal sendiri: selesai -> tidur $jeda detik -> jalan lagi.
+ * Berhenti bila ada file STOP (menunggu anak yang sedang jalan selesai), koneksi DB putus, atau memori membengkak.
+ */
+function bc_loop(PDO $conn, string $root, ?int $id_bot, int $jeda, array $istirahat, int $maks_paralel): int
 {
     $stop = "$root/log/STOP";
     if (is_file($stop)) @unlink($stop);   // sisa penghentian sebelumnya
-    bc_log('INFO', "Mode terus-menerus dimulai (jeda $jeda detik). Untuk berhenti: buat file $stop");
+    bc_log('INFO', "Mode terus-menerus PARALEL dimulai (jeda $jeda detik per bot, maksimal $maks_paralel bot bersamaan"
+        . ($istirahat ? ', jam istirahat aktif' : '') . "). Untuk berhenti: buat file $stop");
 
-    $putaran = 0;
-    $denyut  = time();
+    $anak = [];            // IdBot => resource proses
+    $giliran = [];         // IdBot => waktu paling cepat dijalankan lagi
+    $bots = [];            // cache daftar bot AKTIF
+    $segarkan = 0;
+    $mulai_total = 0;
+    $denyut = time();
+    $berhenti = $rehat = false;
+
     while (true) {
-        if (is_file($stop)) { @unlink($stop); bc_log('INFO', 'File STOP ditemukan, berhenti.'); return 0; }
+        // 1) kumpulkan anak yang sudah selesai
+        foreach ($anak as $id => $proc) {
+            $st = proc_get_status($proc);
+            if ($st['running']) continue;
+            proc_close($proc);
+            unset($anak[$id]);
+            $giliran[$id] = time() + $jeda;
+            if ($st['exitcode'] > 1 || $st['exitcode'] < 0) bc_log('WARN', "[Bot #$id] Proses bot berakhir tidak wajar (kode {$st['exitcode']}); lihat log di atas.");
+        }
 
-        try { $conn->query('SELECT 1'); }
-        catch (Throwable $e) { bc_log('ERROR', 'Koneksi database putus: ' . $e->getMessage() . ' - keluar, penjadwal akan menjalankan ulang.'); return 2; }
+        // 2) permintaan berhenti: jangan mulai apa pun lagi, tunggu anak yang masih jalan
+        if (!$berhenti && is_file($stop)) {
+            @unlink($stop);
+            $berhenti = true;
+            bc_log('INFO', 'File STOP ditemukan' . ($anak ? ', menunggu ' . count($anak) . ' bot yang sedang memproses file: #' . implode(', #', array_keys($anak)) : '') . '.');
+        }
+        if ($berhenti) {
+            if (!$anak) { bc_log('INFO', 'Semua bot selesai, berhenti.'); return 0; }
+            sleep(1);
+            continue;
+        }
 
-        try { bc_jalan($conn, $root, false, $id_bot, BC_STABIL_DETIK); }
-        catch (Throwable $e) { bc_log('ERROR', 'Putaran gagal: ' . $e->getMessage()); }
-        $putaran++;
+        // 3) jam istirahat: tidak memulai bot baru; yang sedang jalan dibiarkan selesai
+        $kini = $istirahat && bc_dalam_istirahat($istirahat);
+        if ($kini !== $rehat) {
+            $rehat = $kini;
+            bc_log('INFO', $rehat ? 'Masuk jam istirahat: tidak ada file baru yang dimulai' . ($anak ? ' (menunggu ' . count($anak) . ' bot yang sedang memproses file)' : '') . '.'
+                                  : 'Jam istirahat selesai, bot berjalan lagi.');
+        }
+
+        // 4) mulai bot yang sudah waktunya (juga berfungsi sebagai cek koneksi DB)
+        if (!$rehat) {
+            if (time() >= $segarkan) {
+                try { $bots = bc_ambil_bot($conn, true, $id_bot); }
+                catch (Throwable $e) { bc_log('ERROR', 'Koneksi database putus: ' . $e->getMessage() . ' - keluar, penjadwal akan menjalankan ulang.'); return 2; }
+                $segarkan = time() + BC_SEGARKAN_BOT;
+            }
+            foreach ($bots as $bot) {
+                $id = (int) $bot['IdBot'];
+                if (isset($anak[$id]) || ($giliran[$id] ?? 0) > time()) continue;
+                if (count($anak) >= $maks_paralel) break;
+                $proc = bc_mulai_anak($id);
+                if ($proc === null) { bc_log('ERROR', "[Bot #$id] Gagal menjalankan proses bot."); $giliran[$id] = time() + $jeda; continue; }
+                $anak[$id] = $proc;
+                $mulai_total++;
+            }
+        }
 
         gc_collect_cycles();
         if (memory_get_usage(true) > BC_MAKS_MEMORI) {
@@ -370,14 +480,11 @@ function bc_loop(PDO $conn, string $root, ?int $id_bot, int $jeda): int
             return 3;
         }
         if (time() - $denyut >= 600) {   // catatan "masih hidup" tiap 10 menit
-            bc_log('INFO', "Masih berjalan ($putaran putaran, memori " . round(memory_get_usage(true) / 1048576) . ' MB).');
+            bc_log('INFO', "Masih berjalan ($mulai_total proses bot dimulai, " . count($anak) . ' sedang jalan' . ($rehat ? ', istirahat' : '') . ', memori ' . round(memory_get_usage(true) / 1048576) . ' MB).');
             $denyut = time();
         }
 
-        for ($i = 0; $i < $jeda; $i++) {   // tidur per detik supaya STOP cepat terbaca
-            if (is_file($stop)) break;
-            sleep(1);
-        }
+        sleep(1);   // tiap detik: STOP, anak selesai, dan jam istirahat cepat terbaca
     }
 }
 
@@ -386,12 +493,18 @@ $perintah = 'jalan';
 $id_bot   = null;
 $jeda     = BC_JEDA_BAWAAN;
 $tunggu   = BC_TUNGGU_BERHENTI;
+$paralel  = BC_MAKS_PARALEL;
+$istirahat = [];
 foreach (array_slice($argv, 1) as $a) {
     if (preg_match('/^--bot=(\d+)$/', $a, $m))                              $id_bot = (int) $m[1];
     elseif (preg_match('/^--tiap=(\d+)$/', $a, $m))                         $jeda = max(5, (int) $m[1]);
     elseif (preg_match('/^--tunggu=(\d+)$/', $a, $m))                       $tunggu = (int) $m[1];
+    elseif (preg_match('/^--paralel=(\d+)$/', $a, $m))                      $paralel = max(1, (int) $m[1]);
+    elseif (preg_match('/^--istirahat=(.+)$/', $a, $m)) {
+        try { $istirahat = bc_baca_istirahat($m[1]); } catch (Throwable $e) { bc_log('ERROR', $e->getMessage()); exit(1); }
+    }
     elseif (in_array($a, ['jalan', 'sekali', 'kering', 'siapkan', 'berhenti'], true)) $perintah = $a;
-    else { bc_log('ERROR', "Argumen tidak dikenal: $a (pakai: jalan | sekali | kering | siapkan | berhenti, opsional --bot=ID --tiap=DETIK --tunggu=DETIK)"); exit(1); }
+    else { bc_log('ERROR', "Argumen tidak dikenal: $a (pakai: jalan | sekali | kering | siapkan | berhenti, opsional --bot=ID --tiap=DETIK --tunggu=DETIK --paralel=N --istirahat=HH:MM-HH:MM)"); exit(1); }
 }
 $kering = $perintah === 'kering';
 
@@ -410,9 +523,9 @@ $GLOBALS['BC_LOG'] = is_dir($dir_log) ? $dir_log . '/bot_cron.log' : '';
 // "berhenti" tidak ikut berebut kunci: ia hanya meminta loop yang berjalan untuk berhenti
 if ($perintah === 'berhenti') exit(bc_berhenti($root, $tunggu));
 
-// Cegah dua putaran berjalan bersamaan (file ganda / tabrakan transit_dil)
+// Cegah dua mode "jalan" berjalan bersamaan. "sekali" (dipakai proses anak) tidak memakai kunci ini: ia dijaga kunci per bot (bc_kunci_bot).
 $kunci = null;
-if (!$kering) {
+if ($perintah === 'jalan' || $perintah === 'siapkan') {
     $kunci = @fopen(sys_get_temp_dir() . '/' . BC_BERKAS_KUNCI, 'c');
     if ($kunci && !flock($kunci, LOCK_EX | LOCK_NB)) {
         bc_log('INFO', 'Putaran sebelumnya masih berjalan, putaran ini dilewati.');
@@ -422,7 +535,7 @@ if (!$kering) {
 
 try {
     if ($perintah === 'siapkan')    $kode = bc_siapkan_semua($conn, $root, $id_bot);
-    elseif ($perintah === 'jalan')  $kode = bc_loop($conn, $root, $id_bot, $jeda);
+    elseif ($perintah === 'jalan')  $kode = bc_loop($conn, $root, $id_bot, $jeda, $istirahat, $paralel);
     else                            $kode = bc_jalan($conn, $root, $kering, $id_bot, BC_STABIL_DETIK);   // sekali / kering
 } catch (Throwable $e) {
     bc_log('ERROR', 'Cron berhenti: ' . $e->getMessage());
