@@ -13,10 +13,18 @@
 // CreatorID : 'digita:<NamaAkun>:<NoRef>' atau 'digita:<NamaAkun>:<NoRef>:<Tiket>' (bila dikirim dari tiket) -> dipakai Monitoring Perintah
 //             dan juga untuk menandai tiket yang SUDAH diantrekan (CreatorID berakhiran ':<Tiket>' + TextDecoded = perintah).
 // Tombol "Kirim Semua": mengantrekan perintah saran (PLNOFF / PLNON) untuk seluruh tiket open yang belum diantrekan (maks. $maks_kirim, urut view).
+// Tab 'proses' (Tiket Proses): tiket yang SUDAH dikirimi perintah (ada di sms_outbox) tetapi BELUM ada tindakannya:
+//                - Tiket Putus : sudah dikirim PLNOFF, tetapi belum muncul di vw_tiket_putus_s41_padam
+//                - Tiket Nyala : sudah dikirim PLNON,  tetapi masih ada di vw_tiket_nyala_s41_open (belum ada tindakan nyala)
+//                Bila sejak perintah dikirim sudah >= $batas_gagal_menit menit dan tindakan belum ada -> "Gagal Di Proses".
+//                Kolom WaktuData (view tiket) ditampilkan & dipakai untuk memperjelas keterangan gagal. Tombol "Kirim Ulang Semua Gagal" tersedia.
 
 $pesan_sukses = '';
 $pesan_error  = '';
 $maks_kirim   = 50;      // batas perangkat/tiket per sekali kirim
+$batas_gagal_menit = 5;  // Tiket Proses: perintah sudah dikirim selama ini (menit) tetapi belum ada tindakan -> "Gagal Di Proses"
+$batas_detik  = $batas_gagal_menit * 60;
+$waktudata_kol = ['putus' => 'WaktuData', 'nyala' => 'WaktuData'];   // nama kolom WaktuData di view tiket open (putus / nyala); isi '' bila view tidak memilikinya
 
 $sumber_barang = 'vw_terpasang_s41';
 $tabel_outbox  = 'sms_outbox';   // tabel antrean SMS; bila di database lain tulis 'namadb.sms_outbox'
@@ -26,8 +34,9 @@ $tiket_cfg = [   // sumber tiket: view open, kolom kunci, label, perintah yang d
     'padam' => ['tabel' => 'vw_tiket_putus_s41_padam', 'pk' => 'TiketPutusS41', 'label' => 'Tiket Padam', 'saran' => 'PLNON'],
 ];
 $sumber = (string) ($_POST['sumber'] ?? $_GET['sumber'] ?? 'putus');
-if (!isset($tiket_cfg[$sumber]) && $sumber !== 'barang') $sumber = 'putus';
+if (!isset($tiket_cfg[$sumber]) && !in_array($sumber, ['barang', 'proses'], true)) $sumber = 'putus';
 $saran_cmd = $tiket_cfg[$sumber]['saran'] ?? '';
+if ($sumber === 'proses') $saran_cmd = 'AUTO';   // kirim ulang sesuai jenis tiket (Putus -> PLNOFF, Nyala -> PLNON)
 foreach (array_merge([$sumber_barang], array_column($tiket_cfg, 'tabel')) as $id) if (!preg_match('/^\w+$/', $id)) throw new RuntimeException('Nama view tidak valid.');
 if (!preg_match('/^\w+(\.\w+)?$/', $tabel_outbox)) throw new RuntimeException('Nama tabel outbox tidak valid.');
 $tb_out = '`' . str_replace('.', '`.`', $tabel_outbox) . '`';
@@ -35,7 +44,7 @@ $tb_out = '`' . str_replace('.', '`.`', $tabel_outbox) . '`';
 /** Kolom tampil per tab tiket (urut kiri-kanan). Ubah nama kolom view di sini bila berbeda. 'sql' = ekspresi SELECT (v = view tiket);
  *  NomorModem & ImeiModem diambil dari view terpasang lewat IdPel + NomorBarang (subquery, agar urutan view tidak berubah). */
 $kolom_tampil = []; $kolom_def = [];
-if ($sumber !== 'barang') {
+if (isset($tiket_cfg[$sumber])) {
     $pk_t = $tiket_cfg[$sumber]['pk'];
     $sub_brg = fn(string $f) => "(SELECT MIN(tb.$f) FROM `$sumber_barang` tb WHERE tb.IdPel = v.IdPel AND tb.NomorBarang = v.NomorBarang)";
     $kolom_def = [
@@ -80,6 +89,10 @@ $daftar_perintah = [
 // Dibuang dari daftar yang sama sehingga berlaku di dropdown sekaligus validasi saat POST.
 if ($sumber === 'putus') unset($daftar_perintah['PLNON']);
 elseif ($sumber === 'nyala' || $sumber === 'padam') unset($daftar_perintah['PLNOFF']);
+elseif ($sumber === 'proses') $daftar_perintah = [   // Tiket Proses: kirim ulang otomatis sesuai jenis tiket, atau cek status
+    'AUTO'      => ['label' => 'Kirim ulang sesuai jenis tiket (Putus → PLNOFF, Nyala → PLNON)', 'bahaya' => true],
+    'PLNSTATUS' => $daftar_perintah['PLNSTATUS'],
+];
 
 if (empty($_SESSION['pg_csrf'])) $_SESSION['pg_csrf'] = bin2hex(random_bytes(16));
 $csrf = $_SESSION['pg_csrf'];
@@ -116,6 +129,43 @@ if (!function_exists('pr_nomor')) {
         $st = $conn->prepare("INSERT INTO $tb (DestinationNumber, TextDecoded, SenderID, CreatorID, Status) VALUES (?, ?, ?, ?, 'Reserved')");
         $st->execute([$tujuan, $teks, $imei, $pembuat]);
     }
+
+    /** Detik -> teks singkat ("7 mnt 12 dtk", "2 jam 5 mnt", ...). */
+    function pr_durasi(int $d): string
+    {
+        $d = max(0, $d);
+        if ($d < 60)    return $d . ' dtk';
+        if ($d < 3600)  return intdiv($d, 60) . ' mnt' . ($d % 60 ? ' ' . ($d % 60) . ' dtk' : '');
+        if ($d < 86400) return intdiv($d, 3600) . ' jam' . (intdiv($d % 3600, 60) ? ' ' . intdiv($d % 3600, 60) . ' mnt' : '');
+        return intdiv($d, 86400) . ' hari' . (intdiv($d % 86400, 3600) ? ' ' . intdiv($d % 86400, 3600) . ' jam' : '');
+    }
+
+    /** Tiket Proses: tentukan [gagal?, keterangan] dari satu baris (Jenis, Detik, StatusSms, WaktuKirim, WaktuData). */
+    function pr_proses_info(array $r, int $batas): array
+    {
+        $detik = max(0, (int) ($r['Detik'] ?? 0));
+        $putus = ($r['Jenis'] ?? '') === 'putus';
+        $kata  = $putus ? 'padam' : 'nyala';
+        $st    = trim((string) ($r['StatusSms'] ?? ''));
+        $err   = (bool) preg_match('/error|failed/i', $st);
+        $wk    = !empty($r['WaktuKirim']) ? strtotime((string) $r['WaktuKirim']) : false;
+        $wd    = !empty($r['WaktuData'])  ? strtotime((string) $r['WaktuData'])  : false;
+
+        if ($detik < $batas) {
+            if ($err)                                                    $sms = "SMS gagal dikirim modem ($st)";
+            elseif ($st === '' || strcasecmp($st, 'Reserved') === 0)     $sms = 'SMS menunggu diambil gateway';
+            else                                                         $sms = 'SMS terkirim, menunggu respon perangkat';
+            return [false, "$sms. Menunggu tindakan $kata, sisa waktu tunggu " . pr_durasi($batas - $detik) . '.'];
+        }
+
+        $awal = "Belum ada tindakan $kata " . pr_durasi($detik) . ' sejak perintah dikirim. ';
+        if ($err)                                                    return [true, $awal . "SMS gagal dikirim oleh modem/gateway (status $st)."];
+        if ($st === '' || strcasecmp($st, 'Reserved') === 0)         return [true, $awal . 'SMS belum diambil gateway SMS (status Reserved), periksa service gateway.'];
+        if ($wd !== false && $wk !== false && $wd >= $wk)            return [true, $awal . 'SMS terkirim dan perangkat sudah mengirim data (' . $r['WaktuData'] . '), tetapi tindakan ' . $kata . ' belum tercatat'
+                                                                              . ($putus ? ' di Tiket Padam.' : ' (tiket masih open).')];
+        if ($wd !== false)                                           return [true, $awal . 'SMS terkirim, tetapi perangkat belum mengirim data baru sejak perintah (data terakhir ' . $r['WaktuData'] . ').'];
+        return [true, $awal . 'SMS terkirim, perangkat tidak merespon / belum ada data baru.'];
+    }
 }
 
 // ---- filter daftar ----
@@ -126,6 +176,39 @@ $antrean = in_array($_GET['antrean'] ?? 'SEMUA', ['BELUM', 'SUDAH', 'SEMUA'], tr
 $limit   = (int) ($_GET['limit'] ?? 25);
 if (!in_array($limit, [10, 25, 50, 100], true)) $limit = 25;
 $hal     = max(1, (int) ($_GET['hal'] ?? 1));
+// Tiket Proses: filter status (SEMUA / PROSES = sedang diproses / GAGAL = gagal di proses) dan jenis tiket
+$status_p = in_array($_GET['status'] ?? 'SEMUA', ['SEMUA', 'PROSES', 'GAGAL'], true) ? ($_GET['status'] ?? 'SEMUA') : 'SEMUA';
+$jenis_p  = in_array($_GET['jenis'] ?? '', ['putus', 'nyala'], true) ? $_GET['jenis'] : '';
+
+/** Tiket Proses: ambil tiket yang SUDAH dikirimi perintah (INNER JOIN SMS terakhir di sms_outbox untuk perintah utamanya: PLNOFF / PLNON)
+ *  tetapi BELUM ada tindakan: putus -> belum ada di vw_tiket_putus_s41_padam; nyala -> masih ada di vw_tiket_nyala_s41_open.
+ *  Hasil: baris gabungan putus + nyala (wilayah akun), dengan WaktuKirim, StatusSms, Detik (selisih detik sejak dikirim, jam database). */
+$ambil_proses = function (string $kw) use ($conn, $u, $tiket_cfg, $tb_out, $sumber_barang, $waktudata_kol): array {
+    $hasil = [];
+    foreach (['putus', 'nyala'] as $j) {
+        $c = $tiket_cfg[$j]; $pk = $c['pk']; $vw = $c['tabel']; $cmdq = $conn->quote($c['saran']);
+        $p = []; $scope = pg_scope($u, 'v', 'Unit', $p);
+        $wd = (string) ($waktudata_kol[$j] ?? '');
+        $wd_sql = ($wd !== '' && preg_match('/^\w+$/', $wd)) ? "v.$wd" : 'NULL';
+        $w = [$scope];
+        if ($j === 'putus') $w[] = "NOT EXISTS (SELECT 1 FROM `{$tiket_cfg['padam']['tabel']}` pd WHERE pd.$pk = v.$pk)";   // sudah masuk Tiket Padam = sudah ada tindakan
+        if ($kw !== '') {
+            $w[] = "(v.$pk LIKE :k1 OR v.IdPel LIKE :k2 OR v.NomorBarang LIKE :k3 OR v.Nama LIKE :k4)";
+            foreach (['k1', 'k2', 'k3', 'k4'] as $k) $p[":$k"] = '%' . $kw . '%';
+        }
+        $st = $conn->prepare("SELECT '$j' AS Jenis, v.$pk AS Kode, v.JenisTiket, v.IdPel, NULLIF(v.Nama,'') AS Nama, v.ThblRek, v.GolTar, v.Daya, v.NomorBarang,
+                                     (SELECT MIN(tb.NomorModem) FROM `$sumber_barang` tb WHERE tb.IdPel = v.IdPel AND tb.NomorBarang = v.NomorBarang) AS NomorModem,
+                                     $wd_sql AS WaktuData, o.InsertIntoDB AS WaktuKirim, o.Status AS StatusSms,
+                                     TIMESTAMPDIFF(SECOND, o.InsertIntoDB, NOW()) AS Detik
+                              FROM `$vw` v
+                              JOIN $tb_out o ON o.ID = (SELECT MAX(o2.ID) FROM $tb_out o2 WHERE o2.TextDecoded = $cmdq
+                                                        AND RIGHT(o2.CreatorID, CHAR_LENGTH(CONCAT(':', v.$pk))) = CONCAT(':', v.$pk))
+                              WHERE " . implode(' AND ', $w));
+        $st->execute($p);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) $hasil[] = $r;
+    }
+    return $hasil;
+};
 
 if (!empty($_SESSION['pg_flash'])) {
     $fl = $_SESSION['pg_flash']; unset($_SESSION['pg_flash']);
@@ -146,11 +229,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($csrf_ok && $semua && $unit_siap && isset($daftar_perintah[$cmd])) {
         try {
             // urutan view dipertahankan (view sudah terurut); hanya yang belum diantrekan, maks. $maks_kirim
+            if ($sumber === 'proses') {   // kirim ulang semua tiket "Gagal Di Proses" (yang paling lama menunggu lebih dulu)
+                $gagal_p = array_values(array_filter($ambil_proses(''), fn($r) => (int) $r['Detik'] >= $batas_detik));
+                usort($gagal_p, fn($x, $y) => (int) $y['Detik'] <=> (int) $x['Detik']);
+                $targets = array_map(fn($r) => $r['Jenis'] . ':' . $r['Kode'], array_slice($gagal_p, 0, $maks_kirim));
+            } else {
             $c = $tiket_cfg[$sumber]; $pk = $c['pk']; $p = [];
             $scope = pg_scope($u, 'v', 'Unit', $p);
             $st = $conn->prepare("SELECT v.$pk FROM `{$c['tabel']}` v WHERE $scope AND NOT " . $sql_antre("v.$pk", $cmd) . ' LIMIT ' . (int) $maks_kirim);
             $st->execute($p);
             $targets = array_map('strval', $st->fetchAll(PDO::FETCH_COLUMN));
+            }
         } catch (PDOException $e) {
             $targets = [];
             $pesan_error = 'Gagal membaca tiket open: ' . pg_e($e->getMessage());
@@ -164,7 +253,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif (!isset($daftar_perintah[$cmd])) {
         $pesan_error = 'Pilih perintah yang akan dikirim.';
     } elseif ($semua && !$targets) {
-        $pesan_error = $pesan_error ?: 'Tidak ada tiket open yang belum diantrekan.';
+        $pesan_error = $pesan_error ?: ($sumber === 'proses' ? 'Tidak ada tiket berstatus Gagal Di Proses.' : 'Tidak ada tiket open yang belum diantrekan.');
     } elseif (!$targets) {
         $pesan_error = 'Pilih minimal satu perangkat.';
     } elseif (count($targets) > $maks_kirim) {
@@ -174,13 +263,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // target dibaca ulang dari database (bukan dari form) dan harus berada di wilayah akun
             $p = []; $ph = [];
             foreach ($targets as $i => $no) { $ph[] = ":n$i"; $p[":n$i"] = $no; }
-            $daftar = [];   // kode => [label, nomor, creatorID, sudah, imei]
-            if ($sumber === 'barang') {
+            $daftar = [];   // kode => [label, nomor, creatorID, sudah, imei, perintah]
+            if ($sumber === 'proses') {
+                // target berbentuk 'putus:<TiketPutusS41>' / 'nyala:<TiketNyala>'; dibaca ulang dari view open (wilayah akun). Selalu kirim ulang (sudah=1)
+                $per = [];
+                foreach ($targets as $t) {
+                    [$jj, $kk] = array_pad(explode(':', $t, 2), 2, '');
+                    if (in_array($jj, ['putus', 'nyala'], true) && $kk !== '') $per[$jj][] = $kk;
+                }
+                foreach ($per as $jj => $kodes) {
+                    $c = $tiket_cfg[$jj]; $pk = $c['pk']; $cmd_j = $cmd === 'AUTO' ? $c['saran'] : $cmd;
+                    $pp = []; $pph = [];
+                    foreach ($kodes as $i => $no) { $pph[] = ":n$i"; $pp[":n$i"] = $no; }
+                    $scope = pg_scope($u, 't', 'Unit', $pp);
+                    $st = $conn->prepare("SELECT t.$pk AS kode, t.NomorBarang AS nomor, MIN(b.NoRef) AS NoRef, MIN(b.ImeiModem) AS imei
+                                          FROM `{$c['tabel']}` t LEFT JOIN `$sumber_barang` b ON b.IdPel = t.IdPel AND b.NomorBarang = t.NomorBarang
+                                          WHERE t.$pk IN (" . implode(',', $pph) . ") AND $scope GROUP BY t.$pk, t.NomorBarang");
+                    $st->execute($pp);
+                    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                        $daftar["$jj:" . $r['kode']] = ["$jj:" . $r['kode'], $r['nomor'], $r['NoRef'] === null ? null : "digita:$akun:" . $r['NoRef'] . ':' . $r['kode'], 1, $r['imei'], $cmd_j];
+                    }
+                }
+            } elseif ($sumber === 'barang') {
                 $scope = pg_scope($u, 'b', 'Unit', $p);
                 $st = $conn->prepare("SELECT b.NoRef AS kode, MIN(b.NomorBarang) AS nomor, MIN(b.ImeiModem) AS imei FROM `$sumber_barang` b
                                       WHERE b.NoRef IN (" . implode(',', $ph) . ") AND $scope GROUP BY b.NoRef");
                 $st->execute($p);
-                foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) $daftar[(string) $r['kode']] = [(string) $r['kode'], $r['nomor'], "digita:$akun:" . $r['kode'], 0, $r['imei']];
+                foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) $daftar[(string) $r['kode']] = [(string) $r['kode'], $r['nomor'], "digita:$akun:" . $r['kode'], 0, $r['imei'], $cmd];
             } else {
                 $c = $tiket_cfg[$sumber]; $pk = $c['pk'];
                 $scope = pg_scope($u, 't', 'Unit', $p);
@@ -191,7 +300,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                       WHERE t.$pk IN (" . implode(',', $ph) . ") AND $scope GROUP BY t.$pk, t.NomorBarang");
                 $st->execute($p);
                 foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
-                    $daftar[(string) $r['kode']] = [(string) $r['kode'], $r['nomor'], $r['NoRef'] === null ? null : "digita:$akun:" . $r['NoRef'] . ':' . $r['kode'], (int) $r['sudah'], $r['imei']];
+                    $daftar[(string) $r['kode']] = [(string) $r['kode'], $r['nomor'], $r['NoRef'] === null ? null : "digita:$akun:" . $r['NoRef'] . ':' . $r['kode'], (int) $r['sudah'], $r['imei'], $cmd];
                 }
             }
 
@@ -202,17 +311,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $conn->beginTransaction();
             foreach ($targets as $kode) {            // urutan sesuai tampilan / view
                 if (!isset($daftar[$kode])) continue;
-                [$label, $nomor, $creator, $sudah, $imei] = $daftar[$kode];
+                [$label, $nomor, $creator, $sudah, $imei, $cmd_k] = $daftar[$kode];
                 $hp = pr_nomor($nomor ?? '');
                 if ($hp === null)      { $lewat[] = "$label tanpa nomor barang valid"; continue; }
                 if ($creator === null) { $lewat[] = "$label perangkatnya tidak ditemukan di data terpasang"; continue; }
-                pr_antrekan_sms($conn, $tb_out, $hp, $cmd, ($imei === null || $imei === '') ? null : (string) $imei, mb_substr($creator, 0, 100));
+                pr_antrekan_sms($conn, $tb_out, $hp, $cmd_k, ($imei === null || $imei === '') ? null : (string) $imei, mb_substr($creator, 0, 100));
                 $ok++;
                 if ($sudah) $ulang++;
             }
             $conn->commit();
 
-            if ($ok > 0) $pesan_sukses = 'Perintah <strong>' . pg_e($cmd) . '</strong> (' . pg_e($daftar_perintah[$cmd]['label']) . ') diantrekan untuk <strong>' . pg_n($ok) . '</strong> ' . ($sumber === 'barang' ? 'perangkat' : 'tiket') . '. ' . ($ulang > 0 ? pg_n($ulang) . ' di antaranya <em>sudah pernah diantrekan</em> (dikirim ulang). ' : '') . 'Status pengiriman dapat dipantau di Monitoring Perintah.';
+            if ($ok > 0) $pesan_sukses = 'Perintah <strong>' . pg_e($cmd === 'AUTO' ? 'PLNOFF / PLNON' : $cmd) . '</strong> (' . pg_e($daftar_perintah[$cmd]['label']) . ') diantrekan untuk <strong>' . pg_n($ok) . '</strong> ' . ($sumber === 'barang' ? 'perangkat' : 'tiket') . '. ' . ($ulang > 0 ? pg_n($ulang) . ' di antaranya <em>sudah pernah diantrekan</em> (dikirim ulang). ' : '') . 'Status pengiriman dapat dipantau di Monitoring Perintah.';
             if ($lewat)  $pesan_error  = 'Dilewati: ' . pg_e(implode('; ', array_slice($lewat, 0, 5))) . (count($lewat) > 5 ? '; …' : '') . '.';
             if ($ok === 0 && !$pesan_error) $pesan_error = 'Tidak ada perintah yang diantrekan.';
         } catch (PDOException $e) {
@@ -226,6 +335,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: ' . pg_url('input_perintah_s41', [
             'sumber' => $sumber === 'putus' ? '' : $sumber,
             'antrean' => ($_POST['f_antrean'] ?? 'SEMUA') === 'SEMUA' ? '' : ($_POST['f_antrean'] ?? ''),
+            'status' => ($_POST['f_status'] ?? 'SEMUA') === 'SEMUA' ? '' : ($_POST['f_status'] ?? ''), 'jenis' => $_POST['f_jenis'] ?? '',
             'keyword' => $_POST['f_keyword'] ?? '', 'relay' => $_POST['f_relay'] ?? '',
             'limit' => ($_POST['f_limit'] ?? '') == 25 ? '' : ($_POST['f_limit'] ?? ''), 'hal' => ($_POST['f_hal'] ?? 1) > 1 ? $_POST['f_hal'] : '',
         ]));
@@ -237,7 +347,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // DATA (wilayah akun): tiket putus open / tiket nyala open / perangkat
 // ---------------------------------------------------------
 $data = []; $total_data = 0; $ringkas = ['total' => 0, 'a' => 0, 'b' => 0];   // a/b: tiket = belum/sudah diantrekan; barang = relay ON/OFF
-if ($unit_siap) {
+if ($unit_siap && $sumber === 'proses') {
+    try {
+        $semua_p = $ambil_proses('');                                   // ringkasan = seluruh tiket proses di wilayah (tanpa filter)
+        $rows    = $keyword === '' ? $semua_p : $ambil_proses($keyword);
+        $ringkas = ['total' => count($semua_p), 'a' => 0, 'b' => 0, 'putus' => 0, 'nyala' => 0];   // a = sedang diproses, b = gagal di proses
+        foreach ($semua_p as $r) {
+            if ((int) $r['Detik'] >= $batas_detik) $ringkas['b']++; else $ringkas['a']++;
+            $ringkas[$r['Jenis']]++;
+        }
+        $rows = array_values(array_filter($rows, function ($r) use ($status_p, $jenis_p, $batas_detik) {
+            if ($jenis_p !== '' && $r['Jenis'] !== $jenis_p) return false;
+            $g = (int) $r['Detik'] >= $batas_detik;
+            return $status_p === 'SEMUA' || ($status_p === 'GAGAL' ? $g : !$g);
+        }));
+        usort($rows, fn($x, $y) => (int) $y['Detik'] <=> (int) $x['Detik']);   // paling lama menunggu (gagal) di atas
+        $total_data = count($rows);
+        $hal  = min($hal, max(1, (int) ceil($total_data / $limit)));
+        $data = array_slice($rows, ($hal - 1) * $limit, $limit);
+        foreach ($data as &$r) { [$r['Gagal'], $r['Ket']] = pr_proses_info($r, $batas_detik); }
+        unset($r);
+    } catch (PDOException $e) {
+        $pesan_error = trim($pesan_error . ' Gagal memuat data: ' . pg_e($e->getMessage()));
+    }
+} elseif ($unit_siap) {
     try {
         if ($sumber === 'barang') {
             $p = []; $scope = pg_scope($u, 'b', 'Unit', $p);
