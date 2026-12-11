@@ -1,10 +1,19 @@
 <?php
 // templates/pengaturan/manual.php -> TAMPILAN (view)
-// Variabel dari controller: $judul, $pdf_ada, $url_pdf, $nama_pdf
+// Variabel dari controller: $judul, $pdf_ada, $url_pdf, $nama_pdf, $docx_ada, $url_docx
 ?>
 <div class="container-fluid" style="max-width: 1100px;">
     <h4 class="fw-bold mb-1"><i class="bi bi-journal-text me-2"></i><?= htmlspecialchars($judul) ?></h4>
     <p class="text-muted mb-4">Buku panduan penggunaan aplikasi D'MASIP.</p>
+
+    <?php if ($docx_ada): ?>
+        <div class="mb-3">
+            <a href="<?= htmlspecialchars($url_docx) ?>" download="Buku_Panduan_DMASIP.docx"
+               class="btn btn-primary">
+                <i class="bi bi-file-earmark-word-fill me-1"></i> Unduh Word
+            </a>
+        </div>
+    <?php endif; ?>
 
     <div class="card shadow-sm mb-4">
         <div class="card-header bg-white d-flex flex-wrap gap-2 justify-content-between align-items-center">
@@ -17,7 +26,7 @@
                     </a>
                     <a href="<?= htmlspecialchars($url_pdf) ?>" download="Buku_Panduan_DMASIP.pdf"
                        class="btn btn-sm btn-outline-secondary">
-                        <i class="bi bi-download me-1"></i> Unduh
+                        <i class="bi bi-download me-1"></i> Unduh PDF
                     </a>
                 </span>
             <?php endif; ?>
