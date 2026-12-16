@@ -16,7 +16,7 @@ $url_survey = function (array $ubah = []) use ($keyword, $posisi_sr, $limit, $un
 
 echo pr_header([
     'title'    => 'Hasil Survey SR',
-    'subtitle' => 'Posisi SR tiap pelanggan: mandiri, atau saling tergantung dengan pelanggan lain pada lokasi yang sama.',
+    'subtitle' => 'Posisi SR tiap pelanggan tahun ' . pr_e($tahun) . ': mandiri, atau saling tergantung dengan pelanggan lain pada lokasi yang sama.',
     'action'   => 'hasil_survey',
     'periode'  => true,
     'buttons'  => [['label' => 'Input Survey Baru', 'icon' => 'bi-plus-lg', 'href' => pr_url('input_survey')]],
@@ -122,7 +122,7 @@ if (!empty($pesan_error))  echo pr_alert('danger', $pesan_error);
                         <th>Nama Pelanggan</th>
                         <th>Posisi SR</th>
                         <th>Unit (UP / AP / UPI)</th>
-                        <th class="text-end pe-4" style="width:90px;">Aksi</th>
+                        <th class="text-end pe-4" style="width:120px;">Aksi</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -137,7 +137,11 @@ if (!empty($pesan_error))  echo pr_alert('danger', $pesan_error);
                             <span class="badge bg-light text-dark border"><?= pr_e($row['NamaUnitAp'] ?? '-') ?></span>
                             <span class="badge bg-light text-secondary border"><?= pr_e($row['NamaUnitUpi'] ?? '-') ?></span>
                         </td>
-                        <td class="text-end pe-4">
+                        <td class="text-end pe-4 text-nowrap">
+                            <button type="button" class="btn btn-outline-primary btn-sm py-1 px-2 btn-edit-data" title="Ubah Posisi SR"
+                                    data-idpel="<?= pr_e($row['Idpel']) ?>" data-nama="<?= pr_e($row['NamaPelanggan'] ?? '') ?>" data-nilai="<?= pr_e((string) $row['PosisiSR']) ?>">
+                                <i class="bi bi-pencil-square"></i>
+                            </button>
                             <a href="<?= pr_e($url_survey(['act' => 'delete', 'idpel' => $row['Idpel'], 'hal' => $page])) ?>"
                                class="btn btn-outline-danger btn-sm py-1 px-2" title="Hapus data"
                                data-konfirmasi="<?= pr_e('Hapus SELURUH baris kategorisasi IdPel ' . $row['Idpel'] . '? Ini juga menghapus Tingkat Kepentingan dan hasil klasifikasi risikonya.') ?>" data-judul="Hapus data?" data-ya="Ya, Hapus" data-bahaya="1">
@@ -160,6 +164,51 @@ document.addEventListener('DOMContentLoaded', function () {
     var ap = document.getElementById('selUnitAp'), up = document.getElementById('selUnitUp');
     if (ap) ap.addEventListener('change', function () { if (up) up.value = ''; f.submit(); });
     if (up) up.addEventListener('change', function () { f.submit(); });
+});
+</script>
+
+<!-- MODAL UBAH POSISI SR -->
+<div class="modal fade" id="modalEditSurvey" tabindex="-1" aria-labelledby="judulModalSurvey" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow rounded-4">
+            <form method="POST" action="<?= pr_e($url_survey()) ?>">
+                <input type="hidden" name="action_type" value="update_survey">
+                <input type="hidden" name="idpel_target" id="edit_idpel_target">
+                <div class="modal-header border-bottom px-4 py-3">
+                    <h5 class="modal-title fw-bold" id="judulModalSurvey"><i class="bi bi-pencil-square text-primary me-2"></i>Ubah Posisi SR</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup"></button>
+                </div>
+                <div class="modal-body px-4 py-4">
+                    <p class="mb-1">ID Pelanggan: <strong class="font-monospace" id="edit_display_idpel"></strong></p>
+                    <p class="mb-3 small text-muted"><span id="edit_display_nama"></span> · Tahun <?= pr_e($tahun) ?></p>
+                    <label class="form-label fw-bold small text-uppercase text-secondary" for="edit_posisi_sr" style="letter-spacing:.5px;">Posisi SR</label>
+                    <select name="posisi_sr" id="edit_posisi_sr" class="form-select">
+                        <option value="0">0 — Tidak tergantung (mandiri)</option>
+                        <option value="1">1 — Tergantung dengan pelanggan lain</option>
+                    </select>
+                </div>
+                <div class="modal-footer border-top px-4 py-3">
+                    <button type="button" class="btn btn-outline-secondary btn-sm px-3" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-primary btn-sm px-3">Simpan Perubahan</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var modalEl = document.getElementById('modalEditSurvey');
+    if (!modalEl) return;
+    document.querySelectorAll('.btn-edit-data').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            document.getElementById('edit_idpel_target').value = btn.dataset.idpel;
+            document.getElementById('edit_display_idpel').textContent = btn.dataset.idpel;
+            document.getElementById('edit_display_nama').textContent = btn.dataset.nama || '-';
+            document.getElementById('edit_posisi_sr').value = btn.dataset.nilai;
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        });
+    });
 });
 </script>
 

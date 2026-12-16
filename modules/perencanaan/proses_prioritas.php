@@ -16,9 +16,12 @@ $pesan_error     = "";
 $tabel_belum_ada = false;
 
 // Periode yang diproses = rentang bulan tagihan (YYYYMM s/d YYYYMM), sama dengan modul proses_risiko.
-// Hasil disimpan per tahun (kolom Periode bertipe YEAR), jadi rentang harus berada di satu tahun yang sama.
+// Maksimal 12 bulan, boleh lintas tahun. Kolom Periode (CHAR 6, YYYYMM) = bulan TERAKHIR rentang (202407-202501 => '202501').
+// PeriodeAwal / PeriodeAkhir (DATE) = tanggal 1 bulan awal s/d tanggal terakhir bulan akhir. Sama dengan kategorisasi_risiko.
 $rentang        = pr_rentang();
-$periode_filter = $rentang['tahun'];
+$periode_filter = $rentang['periode'];      // YYYYMM (kunci Periode)
+$tgl_awal       = $rentang['tgl_awal'];     // mis. 2025-01-01
+$tgl_akhir      = $rentang['tgl_akhir'];    // mis. 2025-12-31
 $bln_dari       = $rentang['dari'];
 $bln_sampai     = $rentang['sampai'];
 $pesan_info     = $rentang['pesan'];
@@ -174,7 +177,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
         $pesan_error = "Akun Anda belum memiliki Unit UPI, proses dibatalkan.";
     } elseif ($sel_ap === '') {
         $pesan_error = "Pilih <strong>Unit AP</strong> terlebih dahulu (UP boleh dikosongkan untuk memeringkat semua UP di AP tersebut).";
-    } elseif (!$rentang['satu_tahun']) {
+    } elseif (!$rentang['valid']) {
         $pesan_error = $rentang['pesan'];
     } elseif ($skala_dipilih < 1 || $skala_dipilih > 9) {
         $pesan_error = "Pilih salah satu Skala Prioritas (1-9) terlebih dahulu!";
@@ -222,7 +225,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
             $rows = $stmt_grup->fetchAll(PDO::FETCH_ASSOC);
 
             if (empty($rows)) {
-                throw new PrPesanException("Tidak ada pelanggan pada Skala Prioritas $skala_dipilih untuk tahun $periode_filter di wilayah " . htmlspecialchars($scope_label) . ". Jalankan 'Proses Risiko' terlebih dahulu.");
+                throw new PrPesanException("Tidak ada pelanggan pada Skala Prioritas $skala_dipilih untuk periode $periode_filter di wilayah " . htmlspecialchars($scope_label) . ". Jalankan 'Proses Risiko' terlebih dahulu.");
             }
 
             $ranked = hitungPeringkatPrioritas($rows, $bobot_dipilih[0], $bobot_dipilih[1], $bobot_dipilih[2]);
@@ -242,13 +245,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
 
             $sql_awal = "
                 INSERT INTO hasil_prioritas (
-                    Periode, IdPel, SkalaPrioritas, Peringkat,
+                    Periode, IdPel, PeriodeAwal, PeriodeAkhir, SkalaPrioritas, Peringkat,
                     TotalTagihan, JumlahTelat, JumlahLewatBulan, SkorPrioritas,
                     MetodePeringkat, BobotNominal, BobotTelat, BobotTunggak,
                     UnitUp, UnitAp, UnitUpi, DiprosesOleh, DiprosesPada
                 ) VALUES ";
             $sql_akhir = "
                 ON DUPLICATE KEY UPDATE
+                    PeriodeAwal      = VALUES(PeriodeAwal),
+                    PeriodeAkhir     = VALUES(PeriodeAkhir),
                     SkalaPrioritas   = VALUES(SkalaPrioritas),
                     Peringkat        = VALUES(Peringkat),
                     TotalTagihan     = VALUES(TotalTagihan),
@@ -265,7 +270,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
                     DiprosesOleh     = VALUES(DiprosesOleh),
                     DiprosesPada     = VALUES(DiprosesPada)
             ";
-            $placeholder_row = '(' . implode(',', array_fill(0, 17, '?')) . ')';
+            $placeholder_row = '(' . implode(',', array_fill(0, 19, '?')) . ')';
 
             $batches     = array_chunk($ranked, $UKURAN_BATCH);
             $batch_total = count($batches);
@@ -278,7 +283,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
                     $ph[] = $placeholder_row;
                     array_push(
                         $vals,
-                        $periode_filter, $r['IdPel'], $skala_dipilih, $r['peringkat'],
+                        $periode_filter, $r['IdPel'], $tgl_awal, $tgl_akhir, $skala_dipilih, $r['peringkat'],
                         $r['total_amount'], $r['late_count'], $r['lewat_bulan_count'], $r['skor'],
                         $metode_dipilih, $bobot_dipilih[0], $bobot_dipilih[1], $bobot_dipilih[2],
                         // unit = unit pelanggan pada kategorisasi_risiko (fallback ke unit pengguna)
@@ -334,6 +339,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_prioritas'])) 
 // ------------------------------------------------------------------
 // 4. DATA UNTUK TAMPILAN (kartu 1-9, status, pratinjau) -- seluruhnya per wilayah
 // ------------------------------------------------------------------
+// Daftar rentang periode yang SUDAH punya hasil klasifikasi risiko (kandidat untuk diperingkat), per wilayah.
+// Satu baris = satu Periode (YYYYMM) di kategorisasi_risiko; rentang = PeriodeAwal s/d PeriodeAkhir yang tersimpan.
+$rentang_tersedia = [];
+try {
+    [$scope_r_sql, $scope_r_par] = $build_scope('k');
+    $stmt_r = $conn->prepare("
+        SELECT k.Periode, MIN(k.PeriodeAwal) AS awal, MAX(k.PeriodeAkhir) AS akhir,
+               COUNT(*) AS total,
+               COALESCE(SUM(k.SkalaPrioritas BETWEEN 1 AND 9), 0) AS terklasifikasi
+        FROM kategorisasi_risiko k
+        WHERE CHAR_LENGTH(k.Periode) = 6 AND $scope_r_sql
+        GROUP BY k.Periode
+        ORDER BY k.Periode DESC
+        LIMIT 24
+    ");
+    $stmt_r->execute($scope_r_par);
+    foreach ($stmt_r->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $r['dari']      = !empty($r['awal']) ? date('Ym', strtotime($r['awal'])) : null;   // null = data lama tanpa tanggal rentang
+        $r['sampai']    = (string) $r['Periode'];
+        $r['diperingkat'] = 0;
+        $r['skala_ranked'] = 0;
+        $rentang_tersedia[(string) $r['Periode']] = $r;
+    }
+    // Berapa yang sudah diperingkat di hasil_prioritas (tabel bisa belum ada)
+    try {
+        [$scope_hr_sql, $scope_hr_par] = $build_scope('hasil_prioritas');
+        $stmt_hr = $conn->prepare("SELECT Periode, COUNT(*) AS jml, COUNT(DISTINCT SkalaPrioritas) AS skala FROM hasil_prioritas WHERE CHAR_LENGTH(Periode) = 6 AND $scope_hr_sql GROUP BY Periode");
+        $stmt_hr->execute($scope_hr_par);
+        foreach ($stmt_hr->fetchAll(PDO::FETCH_ASSOC) as $h) {
+            if (isset($rentang_tersedia[(string) $h['Periode']])) {
+                $rentang_tersedia[(string) $h['Periode']]['diperingkat']  = (int) $h['jml'];
+                $rentang_tersedia[(string) $h['Periode']]['skala_ranked'] = (int) $h['skala'];
+            }
+        }
+    } catch (PDOException $e) { /* hasil_prioritas belum dibuat: dianggap belum ada yang diperingkat */ }
+} catch (PDOException $e) {
+    $rentang_tersedia = [];
+}
+
 $kartu_skala = [];
 for ($n = 1; $n <= 9; $n++) {
     $kartu_skala[$n] = ['jumlah' => 0, 'ranked' => 0, 'terakhir' => null, 'metode' => null, 'status' => 'kosong'];

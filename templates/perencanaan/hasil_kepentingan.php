@@ -18,13 +18,14 @@ $url_kep = function (array $ubah = []) use ($keyword, $level, $limit, $unit_para
 
 echo pr_header([
     'title'    => 'Hasil Tingkat Kepentingan',
-    'subtitle' => 'Seberapa penting tiap pelanggan secara bisnis. Menjadi sumbu Kepentingan pada matriks kemungkinan.',
+    'subtitle' => 'Level Kepentingan tiap pelanggan tahun ' . pr_e($periode) . ': seberapa penting secara bisnis. Menjadi sumbu Kepentingan pada matriks kemungkinan.',
     'action'   => 'hasil_kepentingan',
     'periode'  => true,
     'buttons'  => [['label' => 'Input Tingkat Kepentingan', 'icon' => 'bi-plus-lg', 'href' => pr_url('input_kepentingan')]],
 ]);
 
-if (!empty($pesan_error)) echo pr_alert('danger', pr_e($pesan_error));
+if (!empty($pesan_sukses)) echo pr_alert('success', $pesan_sukses);
+if (!empty($pesan_error))  echo pr_alert('danger', pr_e($pesan_error));
 ?>
 
 <!-- WILAYAH DATA: sesuai tingkat akses (UPI: filter AP+UP | AP: filter UP | UP: tanpa filter) -->
@@ -122,10 +123,9 @@ if (!empty($pesan_error)) echo pr_alert('danger', pr_e($pesan_error));
                         <th class="ps-4" style="width:50px;">#</th>
                         <th>ID Pelanggan</th>
                         <th>Nama Pelanggan</th>
-                        <th>Kepentingan</th>
-                        <th>Posisi SR</th>
-                        <th>Unit</th>
-                        <th class="pe-4">Skala Prioritas</th>
+                        <th>Level Kepentingan</th>
+                        <th>Unit (UP / AP / UPI)</th>
+                        <th class="text-end pe-4" style="width:90px;">Aksi</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -135,12 +135,20 @@ if (!empty($pesan_error)) echo pr_alert('danger', pr_e($pesan_error));
                         <td class="fw-bold text-dark font-monospace"><?= pr_e($row['IdPel']) ?></td>
                         <td class="fw-semibold text-dark text-uppercase small"><?= pr_e($row['NamaPelanggan'] ?? '— (tidak ada di DIL)') ?></td>
                         <td><?= pr_badge_level($row['LevelKepentingan']) ?></td>
-                        <td><?= pr_badge_sr($row['PosisiSR']) ?></td>
-                        <td><span class="badge bg-light text-dark border"><?= pr_e($row['NamaUnitUp'] ?? '-') ?></span></td>
-                        <td class="pe-4"><?= (int) $row['SkalaPrioritas'] > 0 ? pr_badge_prioritas($row['SkalaPrioritas']) : pr_badge('BELUM DIPROSES', 'secondary', 'bi-hourglass-split') ?></td>
+                        <td class="small text-muted">
+                            <span class="badge bg-light text-dark border"><?= pr_e($row['NamaUnitUp'] ?? '-') ?></span>
+                            <span class="badge bg-light text-dark border"><?= pr_e($row['NamaUnitAp'] ?? '-') ?></span>
+                            <span class="badge bg-light text-secondary border"><?= pr_e($row['NamaUnitUpi'] ?? '-') ?></span>
+                        </td>
+                        <td class="text-end pe-4">
+                            <button type="button" class="btn btn-outline-primary btn-sm py-1 px-2 btn-edit-data" title="Ubah Level Kepentingan"
+                                    data-idpel="<?= pr_e($row['IdPel']) ?>" data-nama="<?= pr_e($row['NamaPelanggan'] ?? '') ?>" data-nilai="<?= pr_e((string) $row['LevelKepentingan']) ?>">
+                                <i class="bi bi-pencil-square"></i>
+                            </button>
+                        </td>
                     </tr>
                 <?php endforeach; else:
-                    echo pr_empty_row(7, $total_terisi === 0 ? 'Belum ada Tingkat Kepentingan yang diisi.' : 'Tidak ada data yang cocok dengan filter ini.', 'bi-bar-chart-line');
+                    echo pr_empty_row(6, $total_terisi === 0 ? 'Belum ada Tingkat Kepentingan yang diisi.' : 'Tidak ada data yang cocok dengan filter ini.', 'bi-bar-chart-line');
                 endif; ?>
                 </tbody>
             </table>
@@ -148,6 +156,53 @@ if (!empty($pesan_error)) echo pr_alert('danger', pr_e($pesan_error));
     </div>
     <?= pr_footer_tabel($hal, $limit, $total_rows, fn($h) => $url_kep(['hal' => $h])) ?>
 </div>
+
+<!-- MODAL UBAH LEVEL KEPENTINGAN -->
+<div class="modal fade" id="modalEditKepentingan" tabindex="-1" aria-labelledby="judulModalKep" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow rounded-4">
+            <form method="POST" action="<?= pr_e($url_kep()) ?>">
+                <input type="hidden" name="action_type" value="update_kepentingan">
+                <input type="hidden" name="idpel_target" id="edit_idpel_target">
+                <div class="modal-header border-bottom px-4 py-3">
+                    <h5 class="modal-title fw-bold" id="judulModalKep"><i class="bi bi-pencil-square text-primary me-2"></i>Ubah Level Kepentingan</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup"></button>
+                </div>
+                <div class="modal-body px-4 py-4">
+                    <p class="mb-1">ID Pelanggan: <strong class="font-monospace" id="edit_display_idpel"></strong></p>
+                    <p class="mb-3 small text-muted"><span id="edit_display_nama"></span> · Tahun <?= pr_e($periode) ?></p>
+                    <label class="form-label fw-bold small text-uppercase text-secondary" for="edit_level_kepentingan" style="letter-spacing:.5px;">Level Kepentingan</label>
+                    <select name="level_kepentingan" id="edit_level_kepentingan" class="form-select">
+                        <option value="RENDAH">Rendah</option>
+                        <option value="MODERAT">Moderat</option>
+                        <option value="TINGGI">Tinggi</option>
+                    </select>
+                    <p class="small text-muted mt-3 mb-0">Level Kepentingan berasal dari penilaian bisnis dan <strong>tidak diturunkan dari Posisi SR</strong>.</p>
+                </div>
+                <div class="modal-footer border-top px-4 py-3">
+                    <button type="button" class="btn btn-outline-secondary btn-sm px-3" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-primary btn-sm px-3">Simpan Perubahan</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var modalEl = document.getElementById('modalEditKepentingan');
+    if (!modalEl) return;
+    document.querySelectorAll('.btn-edit-data').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            document.getElementById('edit_idpel_target').value = btn.dataset.idpel;
+            document.getElementById('edit_display_idpel').textContent = btn.dataset.idpel;
+            document.getElementById('edit_display_nama').textContent = btn.dataset.nama || '-';
+            document.getElementById('edit_level_kepentingan').value = btn.dataset.nilai;
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        });
+    });
+});
+</script>
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {

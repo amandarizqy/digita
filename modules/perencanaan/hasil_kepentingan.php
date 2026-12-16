@@ -9,8 +9,9 @@
 // Tingkat ditentukan dari kolom unit akun di master_pengguna: punya UnitUp -> UP;
 // punya UnitAp (tanpa UnitUp) -> AP; hanya UnitUpi -> UPI.
 
-$pesan_error = "";
-$periode     = pr_periode();
+$pesan_error  = "";
+$pesan_sukses = "";
+$periode      = pr_periode();   // halaman ini fokus PER TAHUN: hanya baris kategorisasi_risiko dengan Periode = YYYY (4 karakter)
 
 $keyword = trim($_GET['keyword'] ?? '');
 $level   = in_array($_GET['level'] ?? '', ['RENDAH', 'MODERAT', 'TINGGI'], true) ? $_GET['level'] : '';
@@ -113,15 +114,49 @@ $scope_label = ($nama_upi ?: '-')
              . ($nama_ap !== '' ? ' › ' . $nama_ap : ($tingkat_akses === 'UPI' ? ' › Semua AP' : ''))
              . ($nama_up !== '' ? ' › ' . $nama_up : (in_array($tingkat_akses, ['UPI', 'AP'], true) && ($tingkat_akses === 'AP' || $sel_ap !== '') ? ' › Semua UP' : ''));
 
-// Kondisi SQL wilayah pada kolom UnitUpi/UnitAp/UnitUp milik alias tertentu
-$build_scope = function (string $a) use ($tingkat_akses, $unitUpi, $sel_ap, $sel_up) {
+// Kondisi SQL wilayah pada kolom UnitUpi/UnitAp/UnitUp milik alias/tabel tertentu.
+//  $dengan_filter = true  : memakai pilihan filter pengguna (untuk tampilan)
+//  $dengan_filter = false : hanya batas hak akses tingkat pengguna (untuk aksi ubah)
+$build_scope = function (string $a, bool $dengan_filter = true) use ($tingkat_akses, $unitUpi, $unitAp, $unitUp, $sel_ap, $sel_up) {
     if ($tingkat_akses === null) return ['1 = 0', []];
+    if (!$dengan_filter) {
+        $sel_ap = in_array($tingkat_akses, ['AP', 'UP'], true) ? (string) $unitAp : '';
+        $sel_up = $tingkat_akses === 'UP' ? (string) $unitUp : '';
+    }
     $c = []; $p = [];
     if (!empty($unitUpi)) { $c[] = "$a.UnitUpi = :s_upi"; $p[':s_upi'] = $unitUpi; }
     if ($sel_ap !== '')   { $c[] = "$a.UnitAp = :s_ap";   $p[':s_ap']  = $sel_ap; }
     if ($sel_up !== '')   { $c[] = "$a.UnitUp = :s_up";   $p[':s_up']  = $sel_up; }
     return [$c ? implode(' AND ', $c) : '1 = 1', $p];
 };
+
+// ------------------------------------------------------------------
+// 2b. Ubah Level Kepentingan (hanya baris tahun ini milik wilayah pengguna)
+// ------------------------------------------------------------------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action_type'] ?? '') === 'update_kepentingan') {
+    $idpel_edit = trim($_POST['idpel_target'] ?? '');
+    $lv_baru    = strtoupper(trim($_POST['level_kepentingan'] ?? ''));
+
+    if ($idpel_edit === '' || !in_array($lv_baru, ['RENDAH', 'MODERAT', 'TINGGI'], true)) {
+        $pesan_error = "Data tidak valid: IdPel kosong atau Level Kepentingan bukan Rendah / Moderat / Tinggi.";
+    } else {
+        try {
+            [$sc_ed_sql, $sc_ed_par] = $build_scope('kategorisasi_risiko', false);
+            $st_cek = $conn->prepare("SELECT 1 FROM kategorisasi_risiko WHERE IdPel = :idpel AND Periode = :periode AND $sc_ed_sql");
+            $st_cek->execute(array_merge([':idpel' => $idpel_edit, ':periode' => $periode], $sc_ed_par));
+            if (!$st_cek->fetchColumn()) {
+                $pesan_error = "Data IdPel " . htmlspecialchars($idpel_edit) . " tahun $periode tidak ditemukan atau bukan di wilayah Anda.";
+            } else {
+                $st_up = $conn->prepare("UPDATE kategorisasi_risiko SET LevelKepentingan = :lv WHERE IdPel = :idpel AND Periode = :periode AND $sc_ed_sql");
+                $st_up->execute(array_merge([':lv' => $lv_baru, ':idpel' => $idpel_edit, ':periode' => $periode], $sc_ed_par));
+                $pesan_sukses = "Level Kepentingan IdPel <strong>" . htmlspecialchars($idpel_edit) . "</strong> (tahun $periode) diubah menjadi <strong>$lv_baru</strong>. "
+                              . "Jalankan ulang Klasifikasi Level Risiko agar hasil klasifikasinya ikut diperbarui.";
+            }
+        } catch (PDOException $e) {
+            $pesan_error = "Gagal mengubah Level Kepentingan";
+        }
+    }
+}
 
 // ------------------------------------------------------------------
 // 3. Data
@@ -181,11 +216,15 @@ try {
     $offset     = ($hal - 1) * $limit;
 
     $st = $conn->prepare("
-        SELECT k.IdPel, d.Nama AS NamaPelanggan, k.LevelKepentingan, k.PosisiSR, k.SkalaPrioritas,
-               k.UnitUp, COALESCE(NULLIF(mu.SingkatanNama, ''), k.UnitUp) AS NamaUnitUp
+        SELECT k.IdPel, d.Nama AS NamaPelanggan, k.LevelKepentingan, k.UnitUp, k.UnitAp, k.UnitUpi,
+               COALESCE(NULLIF(mu.SingkatanNama, ''), k.UnitUp)  AS NamaUnitUp,
+               COALESCE(NULLIF(ma.SingkatanNama, ''), k.UnitAp)  AS NamaUnitAp,
+               COALESCE(NULLIF(mi.SingkatanNama, ''), k.UnitUpi) AS NamaUnitUpi
         FROM kategorisasi_risiko k
         LEFT JOIN dil d ON d.Idpel = k.IdPel
-        LEFT JOIN master_up mu ON mu.UnitUp = k.UnitUp
+        LEFT JOIN master_up  mu ON mu.UnitUp  = k.UnitUp
+        LEFT JOIN master_ap  ma ON ma.UnitAp  = k.UnitAp
+        LEFT JOIN master_upi mi ON mi.UnitUpi = k.UnitUpi
         $where_sql
         ORDER BY FIELD(k.LevelKepentingan, 'TINGGI', 'MODERAT', 'RENDAH'), k.IdPel ASC
         LIMIT :lim OFFSET :off

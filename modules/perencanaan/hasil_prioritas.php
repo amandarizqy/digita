@@ -12,7 +12,10 @@ require_once __DIR__ . '/../../functions/prioritas_helper.php';
 
 $pesan_error     = "";
 $tabel_belum_ada = false;
-$periode_filter  = pr_periode();
+// Periode = rentang bulan (YYYYMM s/d YYYYMM). Hasil disimpan di baris Periode = bulan TERAKHIR rentang (YYYYMM).
+$rentang         = pr_rentang();
+$periode_filter  = $rentang['valid'] ? $rentang['periode'] : '------';   // rentang > 12 bulan: tidak ada data yang ditampilkan
+$periode         = $periode_filter;
 
 // ------------------------------------------------------------------
 // 0. Unit & tingkat akses pengguna (session)
@@ -120,6 +123,29 @@ $unit_params = [];
 if ($tingkat_akses === 'UPI' || $tingkat_akses === 'AP') {
     $unit_params = ['unit_ap' => $tingkat_akses === 'UPI' ? $sel_ap : '', 'unit_up' => $sel_up];
 }
+
+
+// Periode (rentang) yang sudah punya data di wilayah terpilih, untuk pilihan cepat di halaman
+$periode_tersedia = [];
+try {
+    [$sc_pt_sql, $sc_pt_par] = $build_scope('h');
+    $st = $conn->prepare("
+        SELECT h.Periode, MIN(h.PeriodeAwal) AS awal, MAX(h.PeriodeAkhir) AS akhir, COUNT(*) AS jml
+        FROM hasil_prioritas h
+        WHERE CHAR_LENGTH(h.Periode) = 6  AND $sc_pt_sql
+        GROUP BY h.Periode
+        ORDER BY h.Periode DESC
+        LIMIT 12
+    ");
+    $st->execute($sc_pt_par);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $dari_pt = !empty($r['awal']) ? date('Ym', strtotime($r['awal'])) : (string) $r['Periode'];
+        $periode_tersedia[] = [
+            'periode' => (string) $r['Periode'], 'dari' => $dari_pt, 'jumlah' => (int) $r['jml'],
+            'label'   => $dari_pt === (string) $r['Periode'] ? pr_bulan_label((string) $r['Periode']) : pr_bulan_label($dari_pt) . ' s/d ' . pr_bulan_label((string) $r['Periode']),
+        ];
+    }
+} catch (PDOException $e) { /* tabel belum ada / gagal: pilihan cepat tidak ditampilkan */ }
 
 // ------------------------------------------------------------------
 // Filter dari URL

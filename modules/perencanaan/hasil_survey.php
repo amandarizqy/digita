@@ -11,6 +11,7 @@
 
 $pesan_sukses = "";
 $pesan_error = "";
+$tahun = pr_periode();   // halaman ini fokus PER TAHUN: hanya baris kategorisasi_risiko dengan Periode = YYYY (4 karakter)
 
 // ---------------------------------------------------------
 // 0. UNIT & TINGKAT AKSES PENGGUNA (SESSION)
@@ -130,7 +131,7 @@ if (isset($_GET['act']) && $_GET['act'] == 'delete') {
         try {
             [$sc_del_sql, $sc_del_par] = $build_scope('kategorisasi_risiko', false);
             $stmt_del = $conn->prepare("DELETE FROM kategorisasi_risiko WHERE Idpel = :idpel AND Periode = :periode AND $sc_del_sql");
-            $stmt_del->execute(array_merge([':idpel' => $idpel_delete, ':periode' => pr_periode()], $sc_del_par));
+            $stmt_del->execute(array_merge([':idpel' => $idpel_delete, ':periode' => $tahun], $sc_del_par));
 
             if ($stmt_del->rowCount() > 0) {
                 $pesan_sukses = "Data survey untuk IdPel <strong>" . htmlspecialchars($idpel_delete) . "</strong> berhasil dihapus!";
@@ -144,10 +145,39 @@ if (isset($_GET['act']) && $_GET['act'] == 'delete') {
 }
 
 // ---------------------------------------------------------
+// 1b. PROSES UBAH POSISI SR (hanya baris tahun ini milik wilayah pengguna)
+// ---------------------------------------------------------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action_type'] ?? '') === 'update_survey') {
+    $idpel_edit = trim($_POST['idpel_target'] ?? '');
+    $sr_baru    = trim($_POST['posisi_sr'] ?? '');
+
+    if ($idpel_edit === '' || !in_array($sr_baru, ['0', '1'], true)) {
+        $pesan_error = "Data tidak valid: IdPel kosong atau Posisi SR bukan 0 / 1.";
+    } else {
+        try {
+            [$sc_ed_sql, $sc_ed_par] = $build_scope('kategorisasi_risiko', false);
+            $st_cek = $conn->prepare("SELECT 1 FROM kategorisasi_risiko WHERE Idpel = :idpel AND Periode = :periode AND $sc_ed_sql");
+            $st_cek->execute(array_merge([':idpel' => $idpel_edit, ':periode' => $tahun], $sc_ed_par));
+            if (!$st_cek->fetchColumn()) {
+                $pesan_error = "Data IdPel " . htmlspecialchars($idpel_edit) . " tahun $tahun tidak ditemukan atau bukan di wilayah Anda.";
+            } else {
+                $st_up = $conn->prepare("UPDATE kategorisasi_risiko SET PosisiSR = :sr WHERE Idpel = :idpel AND Periode = :periode AND $sc_ed_sql");
+                $st_up->execute(array_merge([':sr' => $sr_baru, ':idpel' => $idpel_edit, ':periode' => $tahun], $sc_ed_par));
+                $pesan_sukses = "Posisi SR IdPel <strong>" . htmlspecialchars($idpel_edit) . "</strong> (tahun $tahun) diubah menjadi <strong>"
+                              . ($sr_baru === '1' ? 'Tergantung' : 'Mandiri') . "</strong>.";
+            }
+        } catch (PDOException $e) {
+            $pesan_error = "Gagal mengubah Posisi SR";
+        }
+    }
+}
+
+// ---------------------------------------------------------
 // 2. PARAMETER FILTER, PENCARIAN & PAGINASI
 // ---------------------------------------------------------
 $keyword   = isset($_GET['keyword']) ? trim($_GET['keyword']) : '';
-$posisi_sr = isset($_GET['PosisiSR']) && in_array($_GET['PosisiSR'], ['0', '1']) ? $_GET['PosisiSR'] : '';
+$sr_param  = $_GET['posisi_sr'] ?? ($_GET['PosisiSR'] ?? '');   // template mengirim `posisi_sr`
+$posisi_sr = in_array($sr_param, ['0', '1'], true) ? $sr_param : '';
 $limit     = isset($_GET['limit']) && in_array((int)$_GET['limit'], [10, 25, 50, 100]) ? (int)$_GET['limit'] : 10;
 $page      = isset($_GET['hal']) && (int)$_GET['hal'] > 0 ? (int)$_GET['hal'] : 1;   // `page` dipakai router utama
 $offset    = ($page - 1) * $limit;
@@ -155,7 +185,7 @@ $offset    = ($page - 1) * $limit;
 [$sc_k_sql, $sc_k_par] = $build_scope('k');
 
 $where_clauses = ["k.Periode = :periode_pr", "k.PosisiSR IS NOT NULL AND k.PosisiSR <> ''", $sc_k_sql];   // periode terpilih, sudah tersurvey, di wilayah pengguna
-$params = array_merge([':periode_pr' => pr_periode()], $sc_k_par);
+$params = array_merge([':periode_pr' => $tahun], $sc_k_par);
 
 // Filter keyword pencarian (Optimasi Index Wildcard Kanan)
 if (!empty($keyword)) {
@@ -249,7 +279,7 @@ try {
     }
 
     $st = $conn->prepare("SELECT k.PosisiSR, COUNT(*) FROM kategorisasi_risiko k WHERE k.Periode = :p AND k.PosisiSR IN ('0','1') AND $sc_k_sql GROUP BY k.PosisiSR");
-    $st->execute(array_merge([':p' => pr_periode()], $sc_k_par));
+    $st->execute(array_merge([':p' => $tahun], $sc_k_par));
     foreach ($st->fetchAll(PDO::FETCH_NUM) as [$sr, $j]) {
         if ((string) $sr === '0') $total_mandiri    = (int) $j;
         if ((string) $sr === '1') $total_tergantung = (int) $j;

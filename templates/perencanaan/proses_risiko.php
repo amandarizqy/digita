@@ -216,26 +216,22 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
                             <th class="ps-4" style="width:40px;"><input type="checkbox" class="form-check-input" id="checkAll" aria-label="Pilih semua di halaman ini"></th>
                             <th>ID Pelanggan</th>
                             <th>Nama Pelanggan</th>
+                            <th>Periode</th>
                             <th>Posisi SR</th>
                             <th>Kepentingan</th>
-                            <th>Keterlambatan</th>
-                            <th>Dampak</th>
-                            <th>Skala Prioritas</th>
-                            <th class="text-end pe-4" style="width:90px;">Aksi</th>
                         </tr>
                     </thead>
                     <tbody>
                     <?php if (!empty($list_preview)): foreach ($list_preview as $row):
-                        $belum_diproses  = empty($row['SkalaPrioritas']) || (int) $row['SkalaPrioritas'] === 0;
                         $sr_kosong       = $row['PosisiSR'] === null || trim((string) $row['PosisiSR']) === '';
                         $kp              = strtoupper(trim((string) ($row['LevelKepentingan'] ?? '')));
                         $kp_kosong       = !in_array($kp, ['RENDAH', 'MODERAT', 'TINGGI'], true);
-                        $tidak_lengkap   = $sr_kosong || $kp_kosong;
                     ?>
                         <tr>
                             <td class="ps-4"><input type="checkbox" name="idpel_list[]" value="<?= pr_e($row['Idpel']) ?>" class="form-check-input check-item"></td>
                             <td class="fw-bold text-dark font-monospace"><?= pr_e($row['Idpel']) ?></td>
                             <td class="fw-semibold text-dark text-uppercase small"><?= pr_e($row['NamaPelanggan'] ?? '— (tidak ada di DIL)') ?></td>
+                            <td class="font-monospace small"><?= ($row['Periode'] ?? '') !== '' ? pr_e(substr((string) $row['Periode'], 0, 4)) : '<span class="text-muted">-</span>' ?></td>
                             <td class="text-nowrap">
                                 <button type="button" class="btn p-0 border-0 bg-transparent btn-edit-sr" title="Klik untuk ubah Posisi SR"
                                         data-idpel="<?= pr_e($row['Idpel']) ?>" data-sr="<?= $sr_kosong ? '0' : pr_e($row['PosisiSR']) ?>">
@@ -243,30 +239,8 @@ if (!empty($pesan_info))   echo pr_alert('warning', $pesan_info);
                                 </button>
                             </td>
                             <td><?= $kp_kosong ? pr_badge('BELUM DIISI', 'warning', 'bi-exclamation-triangle') : pr_badge_level($kp) ?></td>
-                            <td><?= pr_badge_level($row['LevelKeterlambatan']) ?></td>
-                            <td><?= pr_badge_level($row['LevelDampak']) ?></td>
-                            <td>
-                                <?php if (!$belum_diproses): ?>
-                                    <?= pr_badge_prioritas($row['SkalaPrioritas']) ?>
-                                <?php elseif ($tidak_lengkap): ?>
-                                    <?= pr_badge('DATA BELUM LENGKAP', 'secondary', 'bi-slash-circle') ?>
-                                <?php else: ?>
-                                    <?= pr_badge('BELUM DIPROSES', 'warning', 'bi-hourglass-split') ?>
-                                <?php endif; ?>
-                            </td>
-                            <td class="text-end pe-4">
-                                <?php if (!$belum_diproses): ?>
-                                    <a href="<?= pr_e($url_daftar(['action_crud' => 'hapus', 'idpel' => $row['Idpel'], 'hal' => $hal])) ?>"
-                                       class="btn btn-outline-danger btn-sm py-1 px-2" title="Reset hasil klasifikasi"
-                                       data-konfirmasi="<?= pr_e('Reset hasil klasifikasi tahun ' . $periode_filter . ' untuk IDPel ' . $row['Idpel'] . '?') ?>" data-judul="Reset hasil klasifikasi?" data-ya="Ya, Reset" data-bahaya="1">
-                                        <i class="bi bi-arrow-counterclockwise"></i>
-                                    </a>
-                                <?php else: ?>
-                                    <span class="text-muted small">-</span>
-                                <?php endif; ?>
-                            </td>
                         </tr>
-                    <?php endforeach; else: echo pr_empty_row(9, 'Tidak ada pelanggan yang cocok dengan filter ini.'); endif; ?>
+                    <?php endforeach; else: echo pr_empty_row(6, 'Tidak ada pelanggan yang cocok dengan filter ini.'); endif; ?>
                     </tbody>
                 </table>
             </div>

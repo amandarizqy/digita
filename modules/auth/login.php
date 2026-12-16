@@ -154,6 +154,35 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     }
 }
 
+// ---- Data untuk form SignUp ----
+$csrf_daftar = $_SESSION['csrf_daftar'] ??= bin2hex(random_bytes(32));
+
+$daftar_error  = $_SESSION['daftar_error']  ?? '';
+$daftar_old    = $_SESSION['daftar_old']    ?? [];
+$daftar_sukses = $_SESSION['daftar_sukses'] ?? '';
+unset($_SESSION['daftar_error'], $_SESSION['daftar_old'], $_SESSION['daftar_sukses']);   // tampil sekali saja
+
+$daftar_upi = $daftar_ap = $daftar_up = $daftar_hak = [];
+$label_peran   = ['AM' => 'Asisten Manajer', 'MB' => 'Manajer Bidang', 'SF' => 'Staff', 'ML' => 'Manajer Layanan'];
+$label_tingkat = ['UI' => 'UID', 'AP' => 'UP3', 'UP' => 'ULP', 'VD' => 'Vendor'];
+try {
+    // Hak akses yang boleh dipilih saat daftar: semua yang AKTIF kecuali SA.KP (tabel: hak_akses)
+    foreach ($conn->query("SELECT KodeHak, NamaHak FROM hak_akses WHERE StatusData = 'AKTIF' AND KodeHak <> 'SA.KP' ORDER BY KodeHak")->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        [$aw, $ak] = array_pad(explode('.', $r['KodeHak'], 2), 2, '');
+        $nama = trim((string) ($r['NamaHak'] ?? ''));
+        if ($nama === '') {
+            $nama = ($label_peran[$aw] ?? $aw) . ' - ' . ($label_tingkat[$ak] ?? $ak);
+        }
+        $daftar_hak[] = ['kode' => $r['KodeHak'], 'label' => $nama, 'tingkat' => $ak];
+    }
+    // asumsi: master_ap punya kolom UnitUpi, master_up punya kolom UnitAp
+    $daftar_upi = $conn->query("SELECT UnitUpi, SingkatanNama FROM master_upi WHERE StatusData = 'AKTIF' ORDER BY SingkatanNama")->fetchAll(PDO::FETCH_ASSOC);
+    $daftar_ap  = $conn->query("SELECT UnitAp, UnitUpi, SingkatanNama FROM master_ap WHERE StatusData = 'AKTIF' ORDER BY SingkatanNama")->fetchAll(PDO::FETCH_ASSOC);
+    $daftar_up  = $conn->query("SELECT UnitUp, UnitAp, SingkatanNama FROM master_up WHERE StatusData = 'AKTIF' ORDER BY SingkatanNama")->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log('login: gagal memuat unit untuk signup: ' . $e->getMessage());
+}
+
 // Muat tampilan UI (View)
 require_once '../../templates/auth/login.php';
 ?>

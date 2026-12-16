@@ -88,9 +88,8 @@ function pr_bulan_label(string $ym): string
  * Rentang periode tagihan (YYYYMM s/d YYYYMM) untuk halaman proses.
  * Urutan: ?dari= & ?sampai= -> ?periode=YYYY (=> Jan-Des tahun itu) -> pilihan terakhir di session
  *         -> DEFAULT: Januari s/d Desember tahun berjalan.
- * Kunci hasil: dari, sampai, tahun (tahun 'dari'), satu_tahun (bool), label, pesan (isi bila rentang tidak sah untuk diproses).
- * Rentang terbalik ditukar otomatis. kategorisasi_risiko.Periode bertipe YEAR, jadi pemrosesan
- * hanya boleh untuk rentang di dalam satu tahun yang sama.
+ * Kunci hasil: periode (= sampai, YYYYMM; kunci Periode CHAR(6) di kategorisasi_risiko), tgl_awal / tgl_akhir (DATE), dari, sampai, tahun (tahun 'sampai' = yang terbaru), jumlah_bulan, valid (bool, maks 12 bulan), label, pesan.
+ * Rentang terbalik ditukar otomatis. Boleh lintas tahun; hasil dicatat ke kolom Periode (YEAR) = tahun bulan terakhir.
  */
 function pr_rentang(): array
 {
@@ -114,15 +113,19 @@ function pr_rentang(): array
     $sampai = $sampai ?? $dari;
     if ($dari > $sampai) { [$dari, $sampai] = [$sampai, $dari]; }
 
-    $tahun     = substr($dari, 0, 4);
-    $satu      = substr($sampai, 0, 4) === $tahun;
+    // Tahun periode = tahun bulan TERAKHIR (terbaru), mis. 202407-202501 => 2025. Maksimal 12 bulan (boleh beda tahun).
+    $tahun  = substr($sampai, 0, 4);
+    $jumlah = ((int) substr($sampai, 0, 4) * 12 + (int) substr($sampai, 4, 2)) - ((int) substr($dari, 0, 4) * 12 + (int) substr($dari, 4, 2)) + 1;
+    $valid  = $jumlah <= 12;
+    // Tanggal batas: bulan awal -> tanggal 1; bulan akhir -> tanggal terakhir bulan itu (Des => 31 Des).
+    $tgl_awal  = substr($dari, 0, 4) . '-' . substr($dari, 4, 2) . '-01';
+    $tgl_akhir = (new DateTime(substr($sampai, 0, 4) . '-' . substr($sampai, 4, 2) . '-01'))->modify('last day of this month')->format('Y-m-d');
     $_SESSION['pr_rentang'] = [$dari, $sampai];
 
     return $r = [
-        'dari' => $dari, 'sampai' => $sampai, 'tahun' => $tahun, 'satu_tahun' => $satu,
+        'dari' => $dari, 'sampai' => $sampai, 'tahun' => $tahun, 'periode' => $sampai, 'tgl_awal' => $tgl_awal, 'tgl_akhir' => $tgl_akhir, 'jumlah_bulan' => $jumlah, 'valid' => $valid,
         'label' => $dari === $sampai ? pr_bulan_label($dari) : pr_bulan_label($dari) . ' s/d ' . pr_bulan_label($sampai),
-        'pesan' => $satu ? '' : 'Rentang periode harus berada dalam <strong>satu tahun yang sama</strong> '
-                              . '(Kepentingan, Survey SR, dan hasil klasifikasi disimpan per tahun). Ubah rentang lalu klik Terapkan.',
+        'pesan' => $valid ? '' : 'Rentang periode maksimal <strong>12 bulan</strong> (rentang ini ' . $jumlah . ' bulan). Ubah rentang lalu klik Terapkan.',
     ];
 }
 
@@ -195,8 +198,8 @@ function pr_periode(): string
 {
     static $p = null;
     if ($p !== null) return $p;
-    if (($d = pr_bulan_sah($_GET['dari'] ?? null)) !== null) {   // halaman proses (rentang): tahun = tahun bulan awal
-        $_SESSION['pr_periode'] = $p = substr($d, 0, 4);
+    if (pr_bulan_sah($_GET['dari'] ?? null) !== null || pr_bulan_sah($_GET['sampai'] ?? null) !== null) {   // halaman proses: tahun = tahun bulan terakhir rentang
+        $_SESSION['pr_periode'] = $p = pr_rentang()['tahun'];
         return $p;
     }
     $sah = fn($v) => is_string($v) && preg_match('/^\d{4}$/', $v) && $v >= 1901 && $v <= 2155;

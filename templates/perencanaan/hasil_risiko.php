@@ -21,9 +21,9 @@ $url_hasil = function (array $ubah = []) use ($keyword, $prioritas, $posisi_sr, 
 
 echo pr_header([
     'title'    => 'Hasil Klasifikasi Level Risiko',
-    'subtitle' => 'Daftar pelanggan beserta kuadran, level kemungkinan, level dampak, dan Skala Prioritas hasil klasifikasi.',
+    'subtitle' => 'Periode ' . pr_e($rentang['label']) . ' · daftar pelanggan beserta kuadran, level kemungkinan, level dampak, dan Skala Prioritas hasil klasifikasi.',
     'action'   => 'hasil_risiko',
-    'periode'  => true,
+    'rentang'  => true,
     'buttons'  => [
         ['label' => 'Klasifikasi Ulang', 'icon' => 'bi-lightning-charge-fill', 'href' => pr_url('proses_risiko')],
     ],
@@ -31,6 +31,22 @@ echo pr_header([
 
 if (!empty($pesan_error)) echo pr_alert('danger', pr_e($pesan_error));
 ?>
+<?php if (!empty($rentang['pesan'])) echo pr_alert('warning', $rentang['pesan']); ?>
+<?php if (!empty($periode_tersedia)): ?>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <span class="fw-bold small text-uppercase text-secondary" style="letter-spacing:.5px;"><i class="bi bi-calendar-range me-1"></i> Periode tersedia:</span>
+    <?php foreach ($periode_tersedia as $pt):
+        $aktif_pt = (string) $pt['periode'] === (string) $periode;
+    ?>
+        <a href="<?= pr_e(pr_url('hasil_risiko', array_merge($unit_params, ['dari' => $pt['dari'], 'sampai' => $pt['periode'], 'hal' => '']))) ?>"
+           class="btn btn-sm rounded-pill px-3 py-1 fw-medium <?= $aktif_pt ? 'btn-outline-primary active' : 'btn-outline-secondary bg-white text-secondary' ?>">
+            <?= $aktif_pt ? '<i class="bi bi-check2 me-1"></i>' : '' ?><?= pr_e($pt['label']) ?>
+            <span class="text-muted">(<?= pr_n($pt['jumlah']) ?>)</span>
+        </a>
+    <?php endforeach; ?>
+</div>
+<?php endif; ?>
+
 
 <!-- WILAYAH DATA: sesuai tingkat akses (UPI: filter AP+UP | AP: filter UP | UP: tanpa filter) -->
 <?php if ($tingkat_akses !== null): ?>

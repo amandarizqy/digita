@@ -13,7 +13,7 @@ $skala_terisi = 9 - $cacah_status['kosong'];
 
 echo pr_header([
     'title'    => 'Skala Prioritas',
-    'subtitle' => 'Peringkatkan pelanggan dalam skala 1-9 berdasarkan nominal tagihan, frekuensi telat, dan tunggakan.',
+    'subtitle' => 'Peringkatkan pelanggan berdasarkan nominal tagihan, frekuensi telat, dan tunggakan.',
     'action'   => 'proses_prioritas',
     'rentang'  => true,
     'buttons'  => [['label' => 'Lihat Hasil Prioritas', 'icon' => 'bi-list-ol', 'href' => pr_url('hasil_prioritas', ['skala' => $skala_dipilih > 0 ? $skala_dipilih : ''])]],
@@ -80,6 +80,72 @@ if ($tabel_belum_ada && empty($pesan_error)) {
                 Pilih <strong>Unit AP</strong> (lalu <strong>Unit UP</strong>) untuk mengaktifkan tombol proses. Tanpa pilihan AP, kartu di bawah menampilkan seluruh UPI Anda.
             <?php endif; ?>
         </div>
+    </div>
+</div>
+
+<!-- RENTANG PERIODE YANG DAPAT DIPROSES -->
+<div class="card border-0 shadow-sm rounded-4 bg-white mb-4">
+    <div class="card-body px-4 py-3">
+        <h6 class="fw-bold text-primary mb-1"><i class="bi bi-calendar-range me-1"></i> Rentang Periode yang Dapat Diproses</h6>
+        <p class="small text-muted mb-3">
+            Periode yang sudah punya hasil klasifikasi risiko<?= $siap_proses ? ' di wilayah <strong>' . pr_e($scope_label) . '</strong>' : ' di seluruh UPI Anda (pilih AP untuk mempersempit)' ?>.
+            Klik <strong>Pilih</strong> untuk memakai rentang itu.
+        </p>
+        <?php if (empty($rentang_tersedia)): ?>
+            <div class="text-muted small"><i class="bi bi-info-circle me-1"></i> Belum ada periode yang bisa diproses. Jalankan <strong>Klasifikasi Level Risiko</strong> terlebih dahulu.</div>
+        <?php else: ?>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light text-secondary text-uppercase pr-thead">
+                    <tr>
+                        <th>Rentang</th>
+                        <th>Periode</th>
+                        <th class="text-end">Pelanggan</th>
+                        <th class="text-end">Terklasifikasi</th>
+                        <th class="text-end">Sudah Diperingkat</th>
+                        <th>Status</th>
+                        <th class="text-end" style="width:110px;">Aksi</th>
+                    </tr>
+                </thead>
+                <tbody>
+                <?php foreach ($rentang_tersedia as $rt):
+                    $aktif   = (string) $rt['Periode'] === (string) $periode_filter;
+                    $punya   = !empty($rt['dari']);
+                    $label_r = $punya
+                        ? ($rt['dari'] === $rt['sampai'] ? pr_bulan_label($rt['dari']) : pr_bulan_label($rt['dari']) . ' s/d ' . pr_bulan_label($rt['sampai']))
+                        : 'Rentang tidak tercatat';
+                    $siap    = (int) $rt['terklasifikasi'] > 0;
+                ?>
+                    <tr class="<?= $aktif ? 'table-primary' : '' ?>">
+                        <td class="fw-semibold text-nowrap"><?= pr_e($label_r) ?></td>
+                        <td class="font-monospace small"><?= pr_e($rt['Periode']) ?></td>
+                        <td class="text-end"><?= pr_n((int) $rt['total']) ?></td>
+                        <td class="text-end"><?= pr_n((int) $rt['terklasifikasi']) ?></td>
+                        <td class="text-end"><?= pr_n((int) $rt['diperingkat']) ?></td>
+                        <td>
+                            <?php if (!$siap): ?>
+                                <?= pr_badge('Belum diklasifikasi', 'secondary', 'bi-slash-circle') ?>
+                            <?php elseif ((int) $rt['diperingkat'] > 0): ?>
+                                <?= pr_badge('Sudah diperingkat (' . (int) $rt['skala_ranked'] . ' skala)', 'success', 'bi-check-circle') ?>
+                            <?php else: ?>
+                                <?= pr_badge('Siap diproses', 'primary', 'bi-lightning') ?>
+                            <?php endif; ?>
+                        </td>
+                        <td class="text-end">
+                            <?php if ($aktif): ?>
+                                <span class="badge text-bg-primary">Dipilih</span>
+                            <?php elseif ($punya && $siap): ?>
+                                <a href="<?= pr_e(pr_url('proses_prioritas', ['dari' => $rt['dari'], 'sampai' => $rt['sampai'], 'unit_ap' => $sel_ap, 'unit_up' => $sel_up])) ?>" class="btn btn-outline-primary btn-sm py-0 px-3">Pilih</a>
+                            <?php else: ?>
+                                <span class="text-muted small">-</span>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php endif; ?>
     </div>
 </div>
 

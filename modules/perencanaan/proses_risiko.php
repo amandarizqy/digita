@@ -15,13 +15,16 @@ $pesan_error  = "";
 // ==========================================
 // Periode kini berupa rentang tagihan YYYYMM s/d YYYYMM (default: Jan-Des tahun berjalan),
 // dipilih di header lewat pr_rentang(). Tagihan yang dihitung = ThBlRek di dalam rentang itu.
-// Kolom `Periode` di kategorisasi_risiko bertipe YEAR (Primary Key bersama IdPel), jadi
-// rentang WAJIB berada di satu tahun yang sama; nilainya = tahun bulan awal.
+// Kolom `Periode` di kategorisasi_risiko = CHAR(6) YYYYMM (Primary Key bersama IdPel) berisi bulan TERAKHIR
+// rentang (mis. 202407 s/d 202501 => Periode '202501'). Rentang maksimal 12 bulan, boleh lintas tahun.
+// PeriodeAwal / PeriodeAkhir (DATE) mencatat batas rentang: tanggal 1 bulan awal s/d tanggal terakhir bulan akhir.
 $rentang        = pr_rentang();
-$periode_filter = $rentang['tahun'];
+$periode_filter = $rentang['periode'];      // YYYYMM (kunci Periode)
+$tgl_awal       = $rentang['tgl_awal'];     // mis. 2025-01-01
+$tgl_akhir      = $rentang['tgl_akhir'];    // mis. 2025-12-31
 $bln_dari       = $rentang['dari'];
 $bln_sampai     = $rentang['sampai'];
-$pesan_info     = $rentang['pesan'];          // terisi bila rentang lintas tahun (proses diblokir)
+$pesan_info     = $rentang['pesan'];          // terisi bila rentang > 12 bulan (proses diblokir)
 
 // Daftar pelanggan HANYA dimuat setelah tombol "Tampilkan" ditekan (?tampil=1), agar halaman cepat terbuka.
 $tampil = ($_GET['tampil'] ?? '') === '1';
@@ -174,14 +177,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_type']) && $_P
 
             // Unit yang disimpan = unit pelanggan di DIL (bukan unit akun login)
             $sql_update_sr = "
-                INSERT INTO kategorisasi_risiko (IdPel, Periode, PosisiSR, UnitUp, UnitAp, UnitUpi)
-                VALUES (:idpel, :periode, :sr, :up, :ap, :upi)
+                INSERT INTO kategorisasi_risiko (IdPel, Periode, PeriodeAwal, PeriodeAkhir, PosisiSR, UnitUp, UnitAp, UnitUpi)
+                VALUES (:idpel, :periode, :tgl_awal, :tgl_akhir, :sr, :up, :ap, :upi)
                 ON DUPLICATE KEY UPDATE PosisiSR = VALUES(PosisiSR)
             ";
             $stmt_sr = $conn->prepare($sql_update_sr);
             $stmt_sr->execute([
                 ':idpel'   => $idpel_target,
                 ':periode' => $periode_filter,
+                ':tgl_awal'  => $tgl_awal,
+                ':tgl_akhir' => $tgl_akhir,
                 ':sr'      => $posisi_sr,
                 ':up'      => $dil_row['UnitUp']  ?: NULL,
                 ':ap'      => $dil_row['UnitAp']  ?: NULL,
@@ -224,6 +229,28 @@ if (isset($_GET['action_crud']) && $_GET['action_crud'] === 'hapus') {
 }
 
 // ==========================================
+// SUMBER DATA INPUT "TAHUN SAMA"
+// ==========================================
+// Posisi SR & Level Kepentingan dianggap SUDAH ADA bila pelanggan punya baris kategorisasi_risiko dengan tahun yang sama
+// (4 karakter pertama Periode = tahun bulan akhir rentang), apa pun bulannya: '2026', '202601', '202606', ...
+// Bila ada beberapa, dipakai baris dengan Periode TERBARU yang Posisi SR & Kepentingan-nya lengkap.
+// Mengembalikan [SQL tabel turunan alias ky (IdPel, PosisiSR, LevelKepentingan, UnitUp, UnitAp, UnitUpi), parameter].
+// $scoped=true: hanya baris di wilayah terpilih (dipakai langkah penyalinan saat proses).
+$sumber_tahun = function (bool $scoped = true) use ($build_scope, $rentang) {
+    [$sc_sql, $sc_par] = $scoped ? $build_scope('z') : ['1=1', []];
+    $sql = "(SELECT yy.IdPel, yy.PosisiSR, yy.LevelKepentingan, yy.UnitUp, yy.UnitAp, yy.UnitUpi
+             FROM kategorisasi_risiko yy
+             INNER JOIN (SELECT z.IdPel, MAX(z.Periode) AS pm
+                         FROM kategorisasi_risiko z
+                         WHERE z.Periode >= :th1 AND z.Periode < :th2
+                           AND z.PosisiSR IS NOT NULL AND z.PosisiSR <> ''
+                           AND z.LevelKepentingan IN ('RENDAH','MODERAT','TINGGI')
+                           AND $sc_sql
+                         GROUP BY z.IdPel) m ON m.IdPel = yy.IdPel AND m.pm = yy.Periode)";
+    return [$sql, array_merge([':th1' => $rentang['tahun'], ':th2' => (string) ((int) $rentang['tahun'] + 1)], $sc_par)];
+};
+
+// ==========================================
 // LOGIKA CRUD: KALKULASI PROSES RISIKO (CREATE / UPSERT) -- PER BATCH
 // ==========================================
 // Alur (agar tabel tidak terkunci lama):
@@ -240,7 +267,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
         $pesan_error = "Akun Anda belum memiliki Unit UPI, proses dibatalkan.";
     } elseif ($sel_ap === '') {
         $pesan_error = "Pilih <strong>Unit AP</strong> terlebih dahulu (UP boleh dikosongkan untuk memproses semua UP di AP tersebut).";
-    } elseif (!$rentang['satu_tahun']) {
+    } elseif (!$rentang['valid']) {
         $pesan_error = $rentang['pesan'];
     } elseif ($is_proses_semua || !empty($selected_idpel)) {
         $UKURAN_BATCH  = 500;
@@ -299,6 +326,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
                   AND k_ext.LevelKepentingan IN ('RENDAH', 'MODERAT', 'TINGGI')
             ";
 
+            // 2a. Data input lama berformat TAHUN (Periode 4 karakter 'YYYY' = tahun bulan akhir rentang):
+            //     bila pelanggan belum punya baris Periode YYYYMM (atau barisnya belum lengkap Posisi SR / Kepentingan),
+            //     buat/lengkapi dengan menyalin LevelKepentingan, PosisiSR, dan unit dari baris tahun yang sama
+            //     (periode terbaru di tahun itu, lihat $sumber_tahun).
+            //     Nilai yang SUDAH terisi di baris YYYYMM tidak ditimpa.
+            //     Dikerjakan per batch (transaksi pendek) seperti proses utama.
+            [$ky_sql, $ky_par] = $sumber_tahun();
+            $sql_lama = "SELECT ky.IdPel FROM $ky_sql ky
+                         WHERE NOT EXISTS (SELECT 1 FROM kategorisasi_risiko n WHERE n.IdPel = ky.IdPel AND n.Periode = :periode
+                                           AND n.PosisiSR IS NOT NULL AND n.PosisiSR <> ''
+                                           AND n.LevelKepentingan IS NOT NULL AND n.LevelKepentingan <> '')";
+            $prm_lama = array_merge($ky_par, [':periode' => $periode_filter]);
+            if (!$is_proses_semua) {
+                $ph_l = [];
+                foreach ($selected_idpel as $idx => $id) {
+                    $ph_l[] = ":l_$idx";
+                    $prm_lama[":l_$idx"] = (string) $id;
+                }
+                $sql_lama .= " AND ky.IdPel IN (" . implode(',', $ph_l) . ")";
+            }
+            $stmt_lama = $conn->prepare($sql_lama);
+            $stmt_lama->execute($prm_lama);
+            $id_salin = $stmt_lama->fetchAll(PDO::FETCH_COLUMN);
+
+            foreach (array_chunk($id_salin, $UKURAN_BATCH) as $paket_l) {
+                set_time_limit(120);
+                $ph_b = [];
+                $prm_b = array_merge($ky_par, [':periode' => $periode_filter, ':tgl_awal' => $tgl_awal, ':tgl_akhir' => $tgl_akhir]);
+                foreach ($paket_l as $i => $id) {
+                    $ph_b[] = ":c$i";
+                    $prm_b[":c$i"] = (string) $id;
+                }
+                $sql_salin = "
+                    INSERT INTO kategorisasi_risiko (Periode, IdPel, PeriodeAwal, PeriodeAkhir, LevelKepentingan, PosisiSR, UnitUp, UnitAp, UnitUpi)
+                    SELECT :periode, ky.IdPel, :tgl_awal, :tgl_akhir, ky.LevelKepentingan, ky.PosisiSR, ky.UnitUp, ky.UnitAp, ky.UnitUpi
+                    FROM $ky_sql ky
+                    WHERE ky.IdPel IN (" . implode(',', $ph_b) . ")
+                    ON DUPLICATE KEY UPDATE
+                        LevelKepentingan = COALESCE(NULLIF(kategorisasi_risiko.LevelKepentingan, ''), VALUES(LevelKepentingan)),
+                        PosisiSR         = COALESCE(NULLIF(kategorisasi_risiko.PosisiSR, ''), VALUES(PosisiSR)),
+                        PeriodeAwal      = COALESCE(kategorisasi_risiko.PeriodeAwal, VALUES(PeriodeAwal)),
+                        PeriodeAkhir     = COALESCE(kategorisasi_risiko.PeriodeAkhir, VALUES(PeriodeAkhir)),
+                        UnitUp           = COALESCE(NULLIF(kategorisasi_risiko.UnitUp, ''), VALUES(UnitUp)),
+                        UnitAp           = COALESCE(NULLIF(kategorisasi_risiko.UnitAp, ''), VALUES(UnitAp)),
+                        UnitUpi          = COALESCE(NULLIF(kategorisasi_risiko.UnitUpi, ''), VALUES(UnitUpi))
+                ";
+                pr_transaksi_batch($conn, function () use ($conn, $sql_salin, $prm_b) {
+                    $conn->prepare($sql_salin)->execute($prm_b);
+                });
+            }
+            $jumlah_salin = count($id_salin);
+
             $sql_ids    = "SELECT DISTINCT p.IdPel FROM pelunasan_ap2t p
                            INNER JOIN kategorisasi_risiko k_ext ON p.IdPel = k_ext.IdPel AND k_ext.Periode = :periode
                            $where_dasar";
@@ -356,13 +435,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
                 //     Unit (Up/Ap/Upi) yang disimpan = unit pada tagihan pelunasan_ap2t pelanggan.
                 $sql_bulk_upsert = "
                     INSERT INTO kategorisasi_risiko (
-                        Periode, IdPel, LevelKeterlambatan, LevelKepentingan, 
+                        Periode, IdPel, PeriodeAwal, PeriodeAkhir, LevelKeterlambatan, LevelKepentingan, 
                         LevelKemungkinan, LevelDampak, KuadranKemungkinan, PosisiSR, 
                         SkalaPrioritas, UnitUp, UnitAp, UnitUpi
                     )
                     SELECT 
                         kd.periode_val,
                         kd.IdPel,
+                        :tgl_awal,
+                        :tgl_akhir,
                         kd.lvKeterlambatan,
                         kd.lvKepentingan,
                         CASE 
@@ -437,7 +518,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
                                 -- (hasil input_kepentingan.php) -- TIDAK diturunkan dari PosisiSR.
                                 SELECT
                                     p.IdPel,
-                                    LEFT(MIN(p.ThBlRek), 4) AS periode_val,
+                                    :periode AS periode_val,
                                     k_ext.PosisiSR AS posisi_sr,
                                     k_ext.LevelKepentingan AS LevelKepentingan,
                                     MAX(p.UnitUp)  AS unit_up,
@@ -455,6 +536,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
                     ) kd
                     ON DUPLICATE KEY UPDATE
                         Periode            = VALUES(Periode),
+                        PeriodeAwal        = VALUES(PeriodeAwal),
+                        PeriodeAkhir       = VALUES(PeriodeAkhir),
                         LevelKeterlambatan = VALUES(LevelKeterlambatan),
                         LevelKepentingan   = VALUES(LevelKepentingan),
                         LevelKemungkinan   = VALUES(LevelKemungkinan),
@@ -468,7 +551,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
                 ";
 
 
-                $params_upsert = array_merge($params_dasar, $prm_b, [':p10' => $p10, ':p70' => $p70]);
+                $params_upsert = array_merge($params_dasar, $prm_b, [':p10' => $p10, ':p70' => $p70, ':tgl_awal' => $tgl_awal, ':tgl_akhir' => $tgl_akhir]);
 
                 $dil_baru += pr_transaksi_batch($conn, function () use ($conn, $sql_dil, $params_dil, $sql_bulk_upsert, $params_upsert) {
                     $st_dil = $conn->prepare($sql_dil);
@@ -485,6 +568,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['proses_risiko']) || 
             $target_label = $is_proses_semua ? "seluruh pelanggan" : "data terpilih";
             $pesan_sukses = "Kalkulasi risiko periode <strong>" . htmlspecialchars($rentang['label']) . "</strong> untuk <strong>$target_label</strong> di wilayah <strong>" . htmlspecialchars($scope_label) . "</strong> berhasil diproses ("
                           . number_format($jumlah_diproses, 0, ',', '.') . " pelanggan, $batch_total batch). "
+                          . ($jumlah_salin > 0 ? "<strong>" . number_format($jumlah_salin, 0, ',', '.') . "</strong> baris periode <strong>$periode_filter</strong> dibuat/dilengkapi dari data input tahun {$rentang['tahun']} (baris periode lain di tahun yang sama; Kepentingan &amp; Posisi SR disalin). " : "")
                           . ($dil_baru > 0 ? "<strong>$dil_baru</strong> pelanggan baru otomatis ditambahkan ke DIL (status AKTIF). " : "")
                           . "Data yang belum memiliki <strong>Posisi SR</strong> dan/atau <strong>Level Kepentingan</strong> (dari modul Input Kepentingan) otomatis dilewati.";
         } catch (PrPesanException $e) {
@@ -525,51 +609,39 @@ if ($tampil) try {
     $unit_map = "(SELECT pp.IdPel, MAX(pp.UnitUp) AS UnitUp, MAX(pp.UnitAp) AS UnitAp, MAX(pp.UnitUpi) AS UnitUpi
                   FROM pelunasan_ap2t pp WHERE $scope_map_sql GROUP BY pp.IdPel)";
 
-    // Ringkasan Statistik (seluruhnya mengikuti wilayah terpilih)
+    // Tampilan hanya membaca baris kategorisasi_risiko dengan Periode = bulan akhir rentang terpilih (tanpa mengambil dari periode lain).
+    $join_k    = "LEFT JOIN kategorisasi_risiko k ON k.IdPel = u.IdPel AND k.Periode = :periode";
+    $prm_stat  = array_merge([':periode' => $periode_filter], $scope_view_params);
+    $ef_sr     = "NULLIF(k.PosisiSR, '')";
+    $ef_kep    = "NULLIF(k.LevelKepentingan, '')";
+    $ef_skala  = "NULLIF(k.SkalaPrioritas, 0)";
+    $ef_ket    = "k.LevelKeterlambatan";
+    $ef_dampak = "k.LevelDampak";
+
+    // Ringkasan Statistik (seluruhnya mengikuti wilayah terpilih), satu kali baca.
     // Populasi = pelanggan di pelunasan_ap2t pada wilayah terpilih (bukan tabel dil)
-    $stmt_dil = $conn->prepare("SELECT COUNT(*) FROM $unit_map u WHERE $scope_view_sql");
-    $stmt_dil->execute($scope_view_params);
-    $total_dil = (int) $stmt_dil->fetchColumn();
-
-    $prm_stat = array_merge([':periode' => $periode_filter], $scope_view_params);
-
-    $stmt_sudah = $conn->prepare("
-        SELECT COUNT(*) FROM kategorisasi_risiko k
-        INNER JOIN $unit_map u ON u.IdPel = k.IdPel
-        WHERE k.Periode = :periode AND k.SkalaPrioritas IS NOT NULL AND k.SkalaPrioritas != 0
-          AND $scope_view_sql
+    $stmt_stat = $conn->prepare("
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM($ef_skala IS NOT NULL AND $ef_skala <> 0), 0) AS sudah,
+               COALESCE(SUM($ef_sr IS NOT NULL AND $ef_sr <> ''), 0) AS siap_sr,
+               COALESCE(SUM($ef_kep IN ('RENDAH','MODERAT','TINGGI')), 0) AS siap_kep
+        FROM $unit_map u
+        $join_k
     ");
-    $stmt_sudah->execute($prm_stat);
-    $total_sudah = (int) $stmt_sudah->fetchColumn();
-    $total_belum = max(0, $total_dil - $total_sudah);
+    $stmt_stat->execute($prm_stat);
+    $stat = $stmt_stat->fetch(PDO::FETCH_ASSOC);
 
-    // Jumlah data yang SUDAH punya Posisi SR (atribut interdependensi lokasi)
-    $stmt_siap_sr = $conn->prepare("
-        SELECT COUNT(*) FROM kategorisasi_risiko k
-        INNER JOIN $unit_map u ON u.IdPel = k.IdPel
-        WHERE k.Periode = :periode AND k.PosisiSR IS NOT NULL AND k.PosisiSR <> ''
-          AND $scope_view_sql
-    ");
-    $stmt_siap_sr->execute($prm_stat);
-    $total_siap_sr  = (int) $stmt_siap_sr->fetchColumn();
-    $total_belum_sr = max(0, $total_dil - $total_siap_sr);
-
-    // Jumlah data yang SUDAH punya LevelKepentingan (hasil modul input_kepentingan.php)
-    $stmt_siap_kepentingan = $conn->prepare("
-        SELECT COUNT(*) FROM kategorisasi_risiko k
-        INNER JOIN $unit_map u ON u.IdPel = k.IdPel
-        WHERE k.Periode = :periode 
-          AND k.LevelKepentingan IS NOT NULL AND k.LevelKepentingan <> ''
-          AND k.LevelKepentingan IN ('RENDAH','MODERAT','TINGGI')
-          AND $scope_view_sql
-    ");
-    $stmt_siap_kepentingan->execute($prm_stat);
-    $total_siap_kepentingan  = (int) $stmt_siap_kepentingan->fetchColumn();
+    $total_dil               = (int) $stat['total'];
+    $total_sudah             = (int) $stat['sudah'];
+    $total_belum             = max(0, $total_dil - $total_sudah);
+    $total_siap_sr           = (int) $stat['siap_sr'];
+    $total_belum_sr          = max(0, $total_dil - $total_siap_sr);
+    $total_siap_kepentingan  = (int) $stat['siap_kep'];
     $total_belum_kepentingan = max(0, $total_dil - $total_siap_kepentingan);
 
     // Query Data List
     $where_conditions = [$scope_view_sql];
-    $params_view      = array_merge([':periode' => $periode_filter], $scope_view_params);
+    $params_view      = $prm_stat;
 
     if (!empty($keyword)) {
         $where_conditions[] = "(u.IdPel LIKE :kw OR d.Nama LIKE :kw)";
@@ -577,13 +649,13 @@ if ($tampil) try {
     }
 
     if ($status_filter === 'belum') {
-        $where_conditions[] = "(k.SkalaPrioritas IS NULL OR k.SkalaPrioritas = 0)";
+        $where_conditions[] = "($ef_skala IS NULL OR $ef_skala = 0)";
     } elseif ($status_filter === 'sudah') {
-        $where_conditions[] = "(k.SkalaPrioritas IS NOT NULL AND k.SkalaPrioritas != 0)";
+        $where_conditions[] = "($ef_skala IS NOT NULL AND $ef_skala <> 0)";
     } elseif ($status_filter === 'belum_sr') {
-        $where_conditions[] = "(k.PosisiSR IS NULL OR k.PosisiSR = '')";
+        $where_conditions[] = "($ef_sr IS NULL OR $ef_sr = '')";
     } elseif ($status_filter === 'belum_kepentingan') {
-        $where_conditions[] = "(k.LevelKepentingan IS NULL OR k.LevelKepentingan = '' OR k.LevelKepentingan NOT IN ('RENDAH','MODERAT','TINGGI'))";
+        $where_conditions[] = "($ef_kep IS NULL OR $ef_kep NOT IN ('RENDAH','MODERAT','TINGGI'))";
     }
 
     $where_sql = " WHERE " . implode(' AND ', $where_conditions);
@@ -592,7 +664,7 @@ if ($tampil) try {
     $limit = 25;
     $hal   = max(1, (int) ($_GET['hal'] ?? 1));
 
-    $stmt_cnt = $conn->prepare("SELECT COUNT(*) FROM $unit_map u LEFT JOIN dil d ON d.IdPel = u.IdPel LEFT JOIN kategorisasi_risiko k ON u.IdPel = k.IdPel AND k.Periode = :periode $where_sql");
+    $stmt_cnt = $conn->prepare("SELECT COUNT(*) FROM $unit_map u LEFT JOIN dil d ON d.IdPel = u.IdPel $join_k $where_sql");
     $stmt_cnt->execute($params_view);
     $total_rows = (int) $stmt_cnt->fetchColumn();
     $hal        = min($hal, max(1, (int) ceil($total_rows / $limit)));
@@ -603,20 +675,23 @@ if ($tampil) try {
         SELECT 
             u.IdPel AS Idpel, 
             NULLIF(d.Nama, '') AS NamaPelanggan, 
-            k.PosisiSR, 
-            k.LevelKeterlambatan, 
-            k.LevelKepentingan,
+            k.Periode,
+            k.PeriodeAwal,
+            k.PeriodeAkhir,
+            $ef_sr  AS PosisiSR, 
+            $ef_ket    AS LevelKeterlambatan, 
+            $ef_kep AS LevelKepentingan,
             k.LevelKemungkinan, 
-            k.LevelDampak, 
+            $ef_dampak AS LevelDampak, 
             k.KuadranKemungkinan, 
-            k.SkalaPrioritas 
+            $ef_skala  AS SkalaPrioritas
         FROM $unit_map u
         LEFT JOIN dil d ON d.IdPel = u.IdPel
-        LEFT JOIN kategorisasi_risiko k ON u.IdPel = k.IdPel AND k.Periode = :periode
+        $join_k
         $where_sql
         ORDER BY 
-            CASE WHEN k.SkalaPrioritas IS NULL OR k.SkalaPrioritas = 0 THEN 0 ELSE 1 END ASC,
-            k.SkalaPrioritas DESC, 
+            CASE WHEN $ef_skala IS NULL OR $ef_skala = 0 THEN 0 ELSE 1 END ASC,
+            $ef_skala DESC, 
             u.IdPel ASC 
         LIMIT :lim OFFSET :off
     ";

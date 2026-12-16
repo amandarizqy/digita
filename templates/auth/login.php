@@ -73,6 +73,7 @@
             box-shadow: -10px 0 30px rgba(0, 0, 0, 0.25);
             border-left: 1px solid rgba(255, 255, 255, 0.08);
             z-index: 2;
+            overflow-y: auto;
         }
 
         .login-form-box {
@@ -131,6 +132,55 @@
         .btn-pln:hover {
             transform: translateY(-1px);
             box-shadow: 0 6px 16px rgba(0, 0, 0, 0.3);
+        }
+
+
+        .login-form-section .form-select {
+            background-color: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(148, 163, 184, 0.3);
+            color: #ffffff;
+            padding: 0.6rem 0.95rem;
+            border-radius: 8px;
+            font-size: 0.9rem;
+        }
+        .login-form-section .form-select:focus {
+            border-color: #38bdf8;
+            box-shadow: 0 0 0 0.2rem rgba(56, 189, 248, 0.2);
+        }
+        .login-form-section .form-select option { color: #0f172a; }
+        .login-form-section .form-select:disabled { opacity: 0.5; }
+        .signup-divider {
+            display: flex; align-items: center; gap: .75rem;
+            color: #94a3b8; font-size: .8rem; margin: 1.5rem 0 1rem;
+        }
+        .signup-divider::before, .signup-divider::after {
+            content: ""; flex: 1; height: 1px; background: rgba(148,163,184,.25);
+        }
+        .signup-toggle { color: #7dd3fc; text-decoration: none; font-weight: 600; cursor: pointer; background: none; border: 0; padding: 0; }
+        .signup-toggle:hover { text-decoration: underline; color: #bae6fd; }
+        .signup-modal {
+            display: none; position: fixed; inset: 0; z-index: 1050;
+            background: rgba(2, 8, 20, 0.7); backdrop-filter: blur(3px);
+            align-items: center; justify-content: center; padding: 1rem;
+        }
+        .signup-modal.open { display: flex; }
+        .signup-card {
+            width: 100%; max-width: 460px; max-height: 92vh; overflow-y: auto;
+            background: linear-gradient(160deg, #0f243e 0%, #0b192c 100%);
+            border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 14px;
+            padding: 1.5rem 1.5rem 1.25rem; color: #f8fafc;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+            animation: popIn 0.22s ease-out;
+        }
+        .signup-card h5 { font-weight: 700; margin: 0; font-size: 1.1rem; }
+        .signup-close {
+            background: none; border: 0; color: #94a3b8; font-size: 1.75rem; line-height: 1; cursor: pointer; padding: 0 .25rem;
+        }
+        .signup-close:hover { color: #ffffff; }
+        body.modal-open-daftar { overflow: hidden; }
+        @keyframes popIn {
+            from { opacity: 0; transform: translateY(12px) scale(0.97); }
+            to   { opacity: 1; transform: translateY(0) scale(1); }
         }
 
         @keyframes fadeInScale {
@@ -197,6 +247,12 @@
                 <span class="login-subtitle d-block">Monitoring &amp; Manajemen Perangkat SDU, S41, AMI &amp; AMR</span>
             </div>
 
+            <?php if (!empty($daftar_sukses)): ?>
+                <div class="alert alert-success py-2 small text-center" role="alert">
+                    <?= htmlspecialchars($daftar_sukses, ENT_QUOTES, 'UTF-8'); ?>
+                </div>
+            <?php endif; ?>
+
             <!-- Menampilkan pesan error dari file logic login.php -->
             <?php if (!empty($error_message)): ?>
                 <div class="alert alert-danger py-2 small text-center" role="alert">
@@ -216,9 +272,175 @@
                 </div>
                 <button type="submit" class="btn btn-pln w-100 py-2">Masuk ke Sistem</button>
             </form>
+
+            <!-- ================= SIGN UP ================= -->
+            <?php $buka_daftar = !empty($daftar_error); ?>
+            <div class="signup-divider"><span>Belum punya akun?</span></div>
+            <div class="text-center mb-3">
+                <button type="button" class="signup-toggle" id="toggleDaftar" aria-expanded="<?= $buka_daftar ? 'true' : 'false'; ?>" aria-controls="formDaftar">
+                    Daftar akun baru
+                </button>
+            </div>
+
+            <div id="formDaftar" class="signup-modal <?= $buka_daftar ? 'open' : ''; ?>" role="dialog" aria-modal="true" aria-labelledby="judulDaftar">
+            <div class="signup-card">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h5 id="judulDaftar">Daftar Akun Baru</h5>
+                    <button type="button" class="signup-close" id="tutupDaftar" aria-label="Tutup">&times;</button>
+                </div>
+                <?php if (!empty($daftar_error)): ?>
+                    <div class="alert alert-danger py-2 small text-center" role="alert">
+                        <?= htmlspecialchars($daftar_error, ENT_QUOTES, 'UTF-8'); ?>
+                    </div>
+                <?php endif; ?>
+
+                <form action="../../modules/auth/register.php" method="POST" autocomplete="off">
+                    <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf_daftar, ENT_QUOTES, 'UTF-8'); ?>">
+
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Username / NIP</label>
+                        <input type="text" name="NamaAkun" class="form-control" maxlength="20" pattern="[A-Za-z0-9._\-]{3,20}" placeholder="3–20 karakter" value="<?= htmlspecialchars($daftar_old['NamaAkun'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Nama Lengkap</label>
+                        <input type="text" name="NamaPengguna" class="form-control" maxlength="50" value="<?= htmlspecialchars($daftar_old['NamaPengguna'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Alamat Email</label>
+                        <input type="email" name="AlamatEmail" class="form-control" maxlength="70" value="<?= htmlspecialchars($daftar_old['AlamatEmail'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Nomor Kontak</label>
+                        <input type="tel" name="NomorKontak" class="form-control" maxlength="20" inputmode="tel" pattern="\+?[0-9]{8,18}" placeholder="08xxxxxxxxxx" value="<?= htmlspecialchars($daftar_old['NomorKontak'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Hak Akses</label>
+                        <select name="KodeHak" id="selHak" class="form-select" required>
+                            <option value="" data-level="">-- Pilih Hak Akses --</option>
+                            <?php foreach ($daftar_hak as $r): ?>
+                                <option value="<?= htmlspecialchars($r['kode'], ENT_QUOTES, 'UTF-8'); ?>" data-level="<?= htmlspecialchars($r['tingkat'], ENT_QUOTES, 'UTF-8'); ?>" <?= (($daftar_old['KodeHak'] ?? '') === $r['kode']) ? 'selected' : ''; ?>>
+                                    <?= htmlspecialchars($r['label'], ENT_QUOTES, 'UTF-8'); ?> (<?= htmlspecialchars($r['kode'], ENT_QUOTES, 'UTF-8'); ?>)
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Unit UPI</label>
+                        <select name="UnitUpi" id="selUpi" class="form-select" required>
+                            <option value="">-- Pilih UPI --</option>
+                            <?php foreach ($daftar_upi as $r): ?>
+                                <option value="<?= htmlspecialchars($r['UnitUpi'], ENT_QUOTES, 'UTF-8'); ?>" <?= (($daftar_old['UnitUpi'] ?? '') === $r['UnitUpi']) ? 'selected' : ''; ?>>
+                                    <?= htmlspecialchars($r['SingkatanNama'], ENT_QUOTES, 'UTF-8'); ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="mb-3" id="wrapAp">
+                        <label class="form-label fw-semibold small">Unit AP <span class="text-secondary fw-normal" id="optAp">(opsional)</span></label>
+                        <select name="UnitAp" id="selAp" class="form-select" disabled>
+                            <option value="">-- Pilih AP --</option>
+                        </select>
+                    </div>
+                    <div class="mb-3" id="wrapUp">
+                        <label class="form-label fw-semibold small">Unit UP <span class="text-secondary fw-normal" id="optUp">(opsional)</span></label>
+                        <select name="UnitUp" id="selUp" class="form-select" disabled>
+                            <option value="">-- Pilih UP --</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Password</label>
+                        <input type="password" name="KataKunci" class="form-control" minlength="8" placeholder="Minimal 8 karakter" autocomplete="new-password" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold small">Konfirmasi Password</label>
+                        <input type="password" name="KonfirmasiKataKunci" class="form-control" minlength="8" autocomplete="new-password" required>
+                    </div>
+
+                    <div class="small text-info-emphasis mb-3" style="color:#93c5fd;">
+                        Setelah mendaftar, akun Anda harus disetujui administrator sebelum dapat digunakan.
+                    </div>
+                    <button type="submit" class="btn btn-pln btn-outline-info w-100 py-2">Daftar</button>
+                </form>
+            </div>
+            </div>
         </div>
     </div>
 </div>
+
+<script>
+(function () {
+    // Popup form daftar
+    var box = document.getElementById('formDaftar');
+    var tgl = document.getElementById('toggleDaftar');
+    var tutup = document.getElementById('tutupDaftar');
+    function bukaDaftar() {
+        box.classList.add('open');
+        document.body.classList.add('modal-open-daftar');
+        tgl.setAttribute('aria-expanded', 'true');
+        var f = box.querySelector('input[name="NamaAkun"]'); if (f) f.focus();
+    }
+    function tutupDaftar() {
+        box.classList.remove('open');
+        document.body.classList.remove('modal-open-daftar');
+        tgl.setAttribute('aria-expanded', 'false');
+        tgl.focus();
+    }
+    tgl.addEventListener('click', bukaDaftar);
+    tutup.addEventListener('click', tutupDaftar);
+    box.addEventListener('mousedown', function (e) { if (e.target === box) tutupDaftar(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && box.classList.contains('open')) tutupDaftar(); });
+    if (box.classList.contains('open')) document.body.classList.add('modal-open-daftar');
+
+    // Dropdown berjenjang UPI -> AP -> UP
+    var AP = <?= json_encode(array_map(fn($r) => ['v' => $r['UnitAp'], 'p' => $r['UnitUpi'], 't' => $r['SingkatanNama']], $daftar_ap), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
+    var UP = <?= json_encode(array_map(fn($r) => ['v' => $r['UnitUp'], 'p' => $r['UnitAp'], 't' => $r['SingkatanNama']], $daftar_up), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
+    var OLD = <?= json_encode(['ap' => $daftar_old['UnitAp'] ?? '', 'up' => $daftar_old['UnitUp'] ?? ''], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
+
+    var selUpi = document.getElementById('selUpi');
+    var selAp  = document.getElementById('selAp');
+    var selUp  = document.getElementById('selUp');
+
+    function isi(sel, data, parent, label, pilih) {
+        sel.innerHTML = '';
+        var o = document.createElement('option');
+        o.value = ''; o.textContent = label;
+        sel.appendChild(o);
+        data.filter(function (d) { return parent && d.p === parent; }).forEach(function (d) {
+            var op = document.createElement('option');
+            op.value = d.v; op.textContent = d.t;
+            if (pilih && pilih === d.v) op.selected = true;
+            sel.appendChild(op);
+        });
+        sel.disabled = sel.options.length <= 1;
+    }
+    function updAp(pilih) { isi(selAp, AP, selUpi.value, '-- Pilih AP --', pilih); updUp(pilih ? OLD.up : ''); }
+    function updUp(pilih) { isi(selUp, UP, selAp.value, '-- Pilih UP --', pilih); }
+
+    // Hak akses menentukan unit yang tampil/wajib: UI=UPI saja, AP=+AP, UP=+AP+UP, VD=AP/UP opsional
+    var selHak = document.getElementById('selHak');
+    var wrapAp = document.getElementById('wrapAp'), wrapUp = document.getElementById('wrapUp');
+    var optAp = document.getElementById('optAp'), optUp = document.getElementById('optUp');
+    function aturHak() {
+        var lv = selHak.options[selHak.selectedIndex].getAttribute('data-level') || '';
+        var showAp = lv !== 'UI';
+        var showUp = lv === 'UP' || lv === 'VD' || lv === '';
+        wrapAp.style.display = showAp ? '' : 'none';
+        wrapUp.style.display = showUp ? '' : 'none';
+        if (!showAp) { selAp.value = ''; updUp(''); }
+        if (!showUp) { selUp.value = ''; }
+        var wajibAp = lv === 'AP' || lv === 'UP', wajibUp = lv === 'UP';
+        selAp.required = wajibAp; selUp.required = wajibUp;
+        optAp.textContent = wajibAp ? '' : '(opsional)';
+        optUp.textContent = wajibUp ? '' : '(opsional)';
+    }
+    selHak.addEventListener('change', aturHak);
+
+    selUpi.addEventListener('change', function () { updAp(''); });
+    selAp.addEventListener('change', function () { updUp(''); });
+    updAp(OLD.ap);
+    aturHak();
+})();
+</script>
 
 </body>
 </html>

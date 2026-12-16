@@ -10,9 +10,9 @@ $total_tagihan = array_sum(array_column($ringkasan, 'total_tagihan'));
 
 echo pr_header([
     'title'    => 'Hasil Skala Prioritas',
-    'subtitle' => 'Peringkat pelanggan di dalam tiap Skala Prioritas. Peringkat 1 adalah yang paling perlu ditangani.',
+    'subtitle' => 'Periode ' . pr_e($rentang['label']) . ' · peringkat pelanggan di dalam tiap Skala Prioritas. Peringkat 1 adalah yang paling perlu ditangani.',
     'action'   => 'hasil_prioritas',
-    'periode'  => true,
+    'rentang'  => true,
     'buttons'  => $tingkat_akses === 'UPI' ? [] : [
         ['label' => 'Proses Pemeringkatan', 'icon' => 'bi-lightning-charge-fill', 'href' => pr_url('proses_prioritas', ['skala' => $skala_filter ?: '', 'unit_up' => $tingkat_akses === 'AP' ? $sel_up : ''])],
     ],
@@ -23,6 +23,22 @@ if ($tabel_belum_ada) {
     echo pr_alert('warning', 'Tabel <code>hasil_prioritas</code> belum dibuat. Jalankan <code>hasil_prioritas.sql</code> sekali di database, lalu proses lewat <a href="' . pr_e(pr_url('proses_prioritas')) . '" class="alert-link">Skala Prioritas</a>.');
 }
 ?>
+<?php if (!empty($rentang['pesan'])) echo pr_alert('warning', $rentang['pesan']); ?>
+<?php if (!empty($periode_tersedia)): ?>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <span class="fw-bold small text-uppercase text-secondary" style="letter-spacing:.5px;"><i class="bi bi-calendar-range me-1"></i> Periode tersedia:</span>
+    <?php foreach ($periode_tersedia as $pt):
+        $aktif_pt = (string) $pt['periode'] === (string) $periode;
+    ?>
+        <a href="<?= pr_e(pr_url('hasil_prioritas', array_merge($unit_params, ['dari' => $pt['dari'], 'sampai' => $pt['periode'], 'hal' => '']))) ?>"
+           class="btn btn-sm rounded-pill px-3 py-1 fw-medium <?= $aktif_pt ? 'btn-outline-primary active' : 'btn-outline-secondary bg-white text-secondary' ?>">
+            <?= $aktif_pt ? '<i class="bi bi-check2 me-1"></i>' : '' ?><?= pr_e($pt['label']) ?>
+            <span class="text-muted">(<?= pr_n($pt['jumlah']) ?>)</span>
+        </a>
+    <?php endforeach; ?>
+</div>
+<?php endif; ?>
+
 
 <!-- WILAYAH DATA: sesuai tingkat akses (UPI: filter AP+UP | AP: filter UP | UP: tanpa filter) -->
 <?php if ($tingkat_akses !== null): ?>

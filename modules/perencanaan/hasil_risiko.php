@@ -10,7 +10,9 @@
 // punya UnitAp (tanpa UnitUp) -> AP; hanya UnitUpi -> UPI.
 
 $pesan_error = "";
-$periode     = pr_periode();
+// Periode = rentang bulan (YYYYMM s/d YYYYMM). Hasil klasifikasi disimpan di baris Periode = bulan TERAKHIR rentang (YYYYMM).
+$rentang     = pr_rentang();
+$periode     = $rentang['valid'] ? $rentang['periode'] : '------';   // rentang > 12 bulan: tidak ada data yang ditampilkan
 
 // ------------------------------------------------------------------
 // 0. Unit & tingkat akses pengguna (session)
@@ -112,6 +114,29 @@ $build_scope = function (string $a) use ($tingkat_akses, $unitUpi, $sel_ap, $sel
     if ($sel_up !== '')   { $c[] = "$a.UnitUp = :s_up";   $p[':s_up']  = $sel_up; }
     return [$c ? implode(' AND ', $c) : '1 = 1', $p];
 };
+
+
+// Periode (rentang) yang sudah punya data di wilayah terpilih, untuk pilihan cepat di halaman
+$periode_tersedia = [];
+try {
+    [$sc_pt_sql, $sc_pt_par] = $build_scope('k');
+    $st = $conn->prepare("
+        SELECT k.Periode, MIN(k.PeriodeAwal) AS awal, MAX(k.PeriodeAkhir) AS akhir, COUNT(*) AS jml
+        FROM kategorisasi_risiko k
+        WHERE CHAR_LENGTH(k.Periode) = 6 AND k.SkalaPrioritas BETWEEN 1 AND 9 AND $sc_pt_sql
+        GROUP BY k.Periode
+        ORDER BY k.Periode DESC
+        LIMIT 12
+    ");
+    $st->execute($sc_pt_par);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $dari_pt = !empty($r['awal']) ? date('Ym', strtotime($r['awal'])) : (string) $r['Periode'];
+        $periode_tersedia[] = [
+            'periode' => (string) $r['Periode'], 'dari' => $dari_pt, 'jumlah' => (int) $r['jml'],
+            'label'   => $dari_pt === (string) $r['Periode'] ? pr_bulan_label((string) $r['Periode']) : pr_bulan_label($dari_pt) . ' s/d ' . pr_bulan_label((string) $r['Periode']),
+        ];
+    }
+} catch (PDOException $e) { /* tabel belum ada / gagal: pilihan cepat tidak ditampilkan */ }
 
 // ------------------------------------------------------------------
 // 1. Filter & paginasi (parameter `hal`; `page` dipakai router utama untuk nama modul)
