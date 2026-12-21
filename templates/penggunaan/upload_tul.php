@@ -10,7 +10,12 @@ echo pg_header([
     'buttons'  => [['label' => 'Lihat Data TUL', 'icon' => 'bi-display', 'href' => pg_url('monitor_tul'), 'class' => 'btn btn-outline-primary btn-sm px-3 rounded-2']],
 ]);
 
-if ($pesan_sukses) echo pg_alert('success', pg_e($pesan_sukses) . ' <a href="' . pg_e(pg_url('monitor_tul')) . '" class="alert-link">Lihat datanya &rarr;</a>');
+$sedang = !empty($berjalan);   // true = file masih diproses di latar belakang (dari modul)
+if ($sedang && !empty($status)) {
+    $persen = !empty($status['total']) ? min(100, (int) floor($status['diproses'] * 100 / $status['total'])) : 0;
+    if ($pesan_sukses) echo pg_alert('info', pg_e($pesan_sukses) . ' Halaman ini diperbarui otomatis tiap 5 detik.'
+        . '<div class="progress mt-2"><div class="progress-bar progress-bar-striped progress-bar-animated" style="width:' . $persen . '%">' . $persen . '%</div></div>');
+} elseif ($pesan_sukses) echo pg_alert('success', pg_e($pesan_sukses) . ' <a href="' . pg_e(pg_url('monitor_tul')) . '" class="alert-link">Lihat datanya &rarr;</a>');
 if ($pesan_error)  echo pg_alert('danger', pg_e($pesan_error));
 if (!$unit_siap)   echo pg_alert('warning', 'Unit UPI akun Anda belum tersedia, unggah dinonaktifkan. Lengkapi UnitUpi di Master Pengguna.');
 
@@ -54,7 +59,7 @@ if ($hasil):
                     </div>
                     <div class="col-12 col-md-4">
                         <label for="unit_ap" class="form-label small text-muted mb-1">Unit AP <span class="text-danger">*</span></label>
-                        <select name="unit_ap" id="unit_ap" class="form-select" required <?= $unit_siap ? '' : 'disabled' ?>>
+                        <select name="unit_ap" id="unit_ap" class="form-select" required <?= $unit_siap && !$sedang ? '' : 'disabled' ?>>
                             <option value="">— Pilih Unit AP —</option>
                             <?php foreach ($opsi_ap as $kode_ap => $nama_ap_opt): ?>
                                 <option value="<?= pg_e((string) $kode_ap) ?>" <?= (string) $kode_ap === (string) $sel_ap ? 'selected' : '' ?>><?= pg_e($nama_ap_opt) ?></option>
@@ -71,12 +76,12 @@ if ($hasil):
                 <div class="form-text mb-4 mt-n2"><i class="bi bi-info-circle me-1"></i>Seluruh baris pada file akan disimpan dengan unit AP &amp; UP yang dipilih di atas.</div>
 
                 <label for="file_xlsx" class="form-label fw-bold small text-uppercase text-secondary" style="letter-spacing:.5px;">File .xlsx</label>
-                <input type="file" name="file_xlsx" id="file_xlsx" class="form-control form-control-lg" accept=".xlsx" required <?= $unit_siap ? '' : 'disabled' ?>>
+                <input type="file" name="file_xlsx" id="file_xlsx" class="form-control form-control-lg" accept=".xlsx" required <?= $unit_siap && !$sedang ? '' : 'disabled' ?>>
                 <div class="form-text">Sheet pertama dibaca. Batas server: <?= pg_e(ini_get('upload_max_filesize')) ?> per file.</div>
             </div>
             <div class="card-footer bg-white border-top py-3 px-4 d-flex flex-wrap justify-content-between align-items-center gap-2">
                 <span class="text-muted small"><i class="bi bi-arrow-repeat me-1"></i> Nomer Tul yang sudah ada tidak digandakan; hanya Bulan Rekening Awal/Akhir, Jumlah Lembar, dan Rp. Tagihan yang diperbarui.</span>
-                <button type="submit" class="btn btn-primary btn-sm px-4 shadow-sm rounded-2" id="btnUnggah" <?= $unit_siap ? '' : 'disabled' ?>>
+                <button type="submit" class="btn btn-primary btn-sm px-4 shadow-sm rounded-2" id="btnUnggah" <?= $unit_siap && !$sedang ? '' : 'disabled' ?>>
                     <i class="bi bi-cloud-arrow-up me-1"></i> Unggah &amp; Proses
                 </button>
             </div>
@@ -154,7 +159,7 @@ $contoh_baris = [
                 <div class="fw-bold text-primary mb-1">* Kolom wajib</div>
                 <ul class="mb-0 ps-3 text-muted">
                     <li><strong>Nomer Tul VI-01</strong>: kunci data, maksimal 30 karakter</li>
-                    <li><strong>Tgl Pencetakan Tul VI-01</strong>: contoh <span class="font-monospace">2026-10-21 08:13:40</span></li>
+                    <li><strong>Tgl Pencetakan Tul VI-01</strong>: format bebas, disimpan apa adanya (maksimal 50 karakter), contoh <span class="font-monospace">2026-10-21 08:13:40</span></li>
                     <li><strong>Id Pelanggan</strong>: 12 digit angka (format ilmiah seperti 5,46E+11 tetap terbaca)</li>
                     <li><strong>Bulan Rekening Awal / Akhir</strong>: YYYYMM, awal tidak boleh lebih besar dari akhir</li>
                     <li><strong>Jumlah Lembar</strong> (minimal 1) dan <strong>Rp. Tagihan</strong>: angka</li>
@@ -165,7 +170,7 @@ $contoh_baris = [
                 <ul class="mb-0 ps-3 text-muted">
                     <li><strong>Nama Pelanggan</strong> melengkapi DIL hanya bila nama di DIL masih kosong.</li>
                     <li><strong>Stand Pemutusan</strong> &rarr; Stand Baca dan <strong>Tgl Pelaksanaan Putus</strong> &rarr; Tgl Baca; hanya disimpan untuk Nomer Tul baru, Nomer Tul yang sudah ada tidak diubah.</li>
-                    <li>Baris <em>TOTAL</em> di akhir laporan dilewati otomatis; kolom lain diabaikan; huruf besar/kecil judul tidak berpengaruh.</li>
+                    <li>Baris <em>TOTAL</em> dan footer cetakan di akhir laporan dilewati otomatis; kolom lain diabaikan; huruf besar/kecil judul tidak berpengaruh.</li>
                     <li>Id Pelanggan tidak dicek ke master barang; seluruh baris valid langsung disimpan ke data TUL. Status TUL lama tidak berubah saat diunggah ulang.</li>
                     <li>UnitUpi dari akun yang login; UnitAp dan UnitUp sesuai pilihan Wilayah Tujuan.</li>
                 </ul>
@@ -197,6 +202,11 @@ $contoh_baris = [
     }
     ap.addEventListener('change', function () { isiUp(''); });
     isiUp(upAwal);   // pertahankan pilihan setelah submit yang gagal validasi
+<?php if ($sedang): ?>
+    up.disabled = true;
+    // muat ulang lewat GET (bukan reload) supaya file tidak terkirim ulang
+    setTimeout(function () { window.location.replace(<?= json_encode(pg_url('upload_tul')) ?>); }, 5000);
+<?php endif; ?>
 
     document.getElementById('formUnggah').addEventListener('submit', function () {
         var b = document.getElementById('btnUnggah');
